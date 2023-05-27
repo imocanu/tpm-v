@@ -1,2 +1,2 @@
 # tpm-v
-Trusted Platform Module project with Riscv-V
+Trusted Platform Module project with Risc-V
