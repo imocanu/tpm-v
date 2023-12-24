@@ -1,5 +1,5 @@
 # tpm-v
-Trusted Platform Module project with RISCV on Kintex 7 FPGA
+Trusted Platform Module ( TPM ) project with RISCV on Kintex 7 FPGA
 <br />
 <br />
 ## 📂[Info]
