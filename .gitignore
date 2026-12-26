@@ -1,0 +1,6 @@
+# Vivado output
+/build/
+.Xil/
+*.jou
+*.log
+/clockInfo.txt
