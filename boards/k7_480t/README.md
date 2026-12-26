@@ -43,6 +43,27 @@ LEDs should blink: red 0.75 times a second, green 1.5, yellow 3.
 
 If Vivado reports `End of startup status: LOW`, look at AC24 first.
 
+## OpenTitan Earl Grey on this card
+
+The full chip fits, routes and meets timing (branch `earlgrey_1.0.0`, CW310
+top, Vivado 2026.1, 24 MHz main clock from the 50 MHz oscillator):
+
+| | Used | Available |
+|---|---|---|
+| LUTs | 223,202 | 298,600 (75%) |
+| Slices | 63,673 | 74,650 (85%) |
+| Block RAM | 437 | 955 (46%) |
+
+Worst setup slack is 2.3 ns (48 MHz USB clock); the main clock has 7.6 ns.
+
+It only routes with `earlgrey_clock_regions.xdc`, which keeps the AES, HMAC and
+OTBN clocks in separate regions. Load it for that build.
+
+This was a fit test: placeholder ROM and OTP contents, no pin assignments and no
+PCIe. The clock generator was changed for the 50 MHz input; that change and the
+build script are not in this repository yet. It is not a design you can load on
+the card.
+
 ## Sources
 
 - https://github.com/TiferKing/ypcb_00338_1p1_hack
