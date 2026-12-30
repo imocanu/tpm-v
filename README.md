@@ -32,14 +32,16 @@ Early development.
 | OpenTitan Earl Grey on the K7-480T | Fit test routes and meets timing at 24 MHz |
 | [Shared core](docs/core.md): CPU and crypto blocks | Self test passes on the K7-480T; fits both boards at 24 MHz |
 | [PCIe link](docs/pcie.md) to the host | Works on the K7-480T; NiteFury II later |
+| [Noise source](docs/noise.md) for random numbers | Measured on one K7-480T; not certified |
 | Boot ROM and firmware | Self test and command loop only; no secure boot |
-| TPM 2.0 commands | Startup, SelfTest and Hash (SHA-256) |
+| TPM 2.0 commands | Startup, SelfTest, GetRandom and Hash (SHA-256) |
 
 ## Design
 
 - **Base:** one [shared core](docs/core.md) for both boards, made of selected
   [OpenTitan](https://opentitan.org/) blocks: a RISC-V CPU (Ibex) and crypto
-  accelerators. The random number source is still a predictable placeholder.
+  accelerators. Random numbers come
+  from a [noise source](docs/noise.md) of ring oscillators.
 - **Reference:** [Caliptra](https://github.com/chipsalliance/Caliptra), for
   attestation and post-quantum cryptography.
 - **Host link:** PCIe. OpenTitan has no PCIe block, so this project adds [its
@@ -74,6 +76,7 @@ To build the shared core for either board, follow [docs/core.md](docs/core.md).
 | `bringup/` | First design to load on a new card |
 | `host/` | Program that sends commands to the card |
 | `docs/` | The shared core: contents, limits, results |
+| `noise/` | Measures the noise source |
 | `rtl/` | The shared core |
 | `scripts/` | Fetch OpenTitan, build the self test, simulate |
 | `sim/` | Testbench |

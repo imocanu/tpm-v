@@ -9,6 +9,7 @@ module tpmv_core
   parameter bit AesMasked   = 1'b1, // protect AES against power analysis
   parameter bit SecureIbex  = 1'b0, // lockstep CPU and other fault protections
   parameter bit OtbnFpgaRf  = 1'b1, // OTBN registers in FPGA memory, not flip-flops
+  parameter int unsigned NoisePeriod = 240, // cycles per noise sample; see tpmv_noise
   parameter     RomInitFile = ""
 ) (
   input  logic        clk_i,
@@ -463,7 +464,7 @@ module tpmv_core
   logic [3:0] es_irq, csrng_irq;
   logic [1:0] edn_irq;
 
-  tpmv_noise_placeholder u_noise (
+  tpmv_noise #(.Period(NoisePeriod)) u_noise (
     .clk_i, .rst_ni, .rng_i (rng_req), .rng_o (rng_rsp)
   );
 
