@@ -1,7 +1,7 @@
 # tpm-v
 
-An open source hardware security device on a Kintex-7 FPGA, built around a
-RISC-V core.
+An open source hardware security device on FPGA cards, built around a RISC-V
+core.
 
 ## Purpose
 
@@ -24,20 +24,22 @@ secrets**.
 
 ## Status
 
-Early development. Nothing has run on a real card yet.
+Early development.
 
 | Step | State |
 |---|---|
-| K7-480T board files and LED bring-up design | Builds; not tested on a card |
+| K7-480T board files and LED bring-up design | Works on a card |
 | OpenTitan Earl Grey on the K7-480T | Fit test routes and meets timing at 24 MHz |
+| [Shared core](docs/core.md): CPU and crypto blocks | Self test passes on the K7-480T; fits both boards at 24 MHz |
 | PCIe link to the host | Not started |
 | Boot ROM and firmware | Not started |
 | TPM 2.0 commands | Not started |
 
 ## Design
 
-- **Base:** [OpenTitan](https://opentitan.org/) Earl Grey, an open source root
-  of trust with a RISC-V core (Ibex) and crypto accelerators.
+- **Base:** one [shared core](docs/core.md) for both boards, made of selected
+  [OpenTitan](https://opentitan.org/) blocks: a RISC-V CPU (Ibex) and crypto
+  accelerators. The random number source is still a predictable placeholder.
 - **Reference:** [Caliptra](https://github.com/chipsalliance/Caliptra), for
   attestation and post-quantum cryptography.
 - **Host link:** PCIe. OpenTitan has no PCIe block, so this project has to add
@@ -47,8 +49,8 @@ Early development. Nothing has run on a real card yet.
 
 | Board | FPGA | Role |
 |---|---|---|
-| [K7-480T card](boards/k7_480t/README.md) | XC7K480T | First target: the full design, over PCIe |
-| [NiteFury II](https://github.com/RHSResearchLLC/NiteFury-and-LiteFury) | XC7A200T | Later: a smaller TPM |
+| [K7-480T card](boards/k7_480t/README.md) | XC7K480T | Development and the full HSM |
+| [NiteFury II](https://github.com/RHSResearchLLC/NiteFury-and-LiteFury) | XC7A200T | Compact TPM; sets the size limit of the shared core |
 
 ## Build
 
@@ -62,12 +64,19 @@ vivado -mode batch -source vivado/build.tcl
 This writes the LED bring-up design to `build/k7_480t/bringup.bit`. Read the
 [board notes](boards/k7_480t/README.md) before you power or program the card.
 
+To build the shared core for either board, follow [docs/core.md](docs/core.md).
+
 ## Repository layout
 
 | Path | Contents |
 |---|---|
 | `boards/` | Pins, constraints and notes for each board |
 | `bringup/` | First design to load on a new card |
+| `docs/` | The shared core: contents, limits, results |
+| `rtl/` | The shared core |
+| `scripts/` | Fetch OpenTitan, build the self test, simulate |
+| `sim/` | Testbench |
+| `sw/` | Self test program |
 | `vivado/` | Build scripts |
 
 ## Further reading

@@ -4,8 +4,9 @@ A surplus datacenter card, sold as "XC7K480T K7-480 development board" or
 "YZCA". Printed board names: YPCB-00338-1P1 (Inspur) and YZCA-00338-104
 (Celestica).
 
-Nothing here has been tested on a real card yet. There is no vendor schematic:
-the facts and pins below come from the projects listed under Sources. Check the
+The clock, LEDs and JTAG have been tested on a real card; nothing else has. There
+is no vendor schematic: the facts and pins below come from the projects listed
+under Sources. Check the
 board name and the FPGA marking on your card before you load anything.
 
 | | |
