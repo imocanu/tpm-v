@@ -16,9 +16,9 @@ package tpmv_pkg;
   // Peripherals, in bus order
   typedef enum logic [3:0] {
     PeriUart, PeriGpio, PeriTimer, PeriAes, PeriHmac, PeriOtbn,
-    PeriCsrng, PeriEntropySrc, PeriEdn, PeriNone
+    PeriCsrng, PeriEntropySrc, PeriEdn, PeriMailbox, PeriNone
   } peri_e;
-  localparam int unsigned NumPeri = 9;
+  localparam int unsigned NumPeri = 10;
 
   function automatic logic in_rom(logic [31:0] a);
     return (a & ~(RomBytes - 1)) == RomBase;
@@ -39,6 +39,7 @@ package tpmv_pkg;
       16'h4115: peri_sel = a[15:7] == 9'h000 ? PeriCsrng : PeriNone;
       16'h4116: peri_sel = a[15:8] == 8'h00 ? PeriEntropySrc : PeriNone;
       16'h4117: peri_sel = a[15:7] == 9'h000 ? PeriEdn : PeriNone;
+      16'h4200: peri_sel = a[15:12] == 4'h0 ? PeriMailbox : PeriNone; // not in Earl Grey
       default:  peri_sel = PeriNone;
     endcase
   endfunction

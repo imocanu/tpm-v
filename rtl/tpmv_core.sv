@@ -1,7 +1,7 @@
 // Shared security core for every tpm-v board, built from OpenTitan blocks.
 //
-// Nothing outside can reach the bus: the core talks only through its pins, so a
-// host never gets access to the memory that holds keys.
+// Nothing outside can reach the bus: a host sees only the command mailbox, never
+// the memory that holds keys.
 module tpmv_core
   import tpmv_pkg::*;
   import tlul_pkg::*;
@@ -18,6 +18,16 @@ module tpmv_core
   output logic        uart_tx_o,
   input  logic [15:0] gpio_i,
   output logic [31:0] gpio_o,
+
+  // Host access to the mailbox (tpmv_mailbox); tie to 0 without a host
+  input  logic        host_link_i,
+  input  logic        host_req_i,
+  input  logic        host_we_i,
+  input  logic [11:2] host_addr_i,
+  input  logic [3:0]  host_be_i,
+  input  logic [31:0] host_wdata_i,
+  output logic        host_done_o,
+  output logic [31:0] host_rdata_o,
 
   output logic        alert_o // a block has reported an attack or a fault
 );
@@ -331,6 +341,7 @@ module tpmv_core
   alert_tx_t [1:0] aes_alert, otbn_alert, csrng_alert, es_alert, edn_alert;
   alert_tx_t [13:0] alerts;
   logic            alert_d, alert_q;
+  logic            mbox_intg_err;
 
   assign alerts = {uart_alert, gpio_alert, timer_alert, hmac_alert,
                    aes_alert, otbn_alert, csrng_alert, es_alert, edn_alert};
@@ -339,7 +350,7 @@ module tpmv_core
     // Without SecureIbex nothing can raise the internal alert, and Ibex leaves
     // part of it undriven.
     alert_d = cpu_alert_minor | (SecureIbex & cpu_alert_int) | cpu_alert_bus | instr_intg_err |
-              data_intg_err | rom_intg_err | ram_intg_err | ram_alert;
+              data_intg_err | rom_intg_err | ram_intg_err | ram_alert | mbox_intg_err;
     for (int i = 0; i < $bits(alerts) / $bits(alert_tx_t); i++) begin
       alert_d |= alerts[i].alert_p;
     end
@@ -390,6 +401,53 @@ module tpmv_core
     .tl_i (peri_h2d[PeriTimer]), .tl_o (peri_d2h[PeriTimer]),
     .alert_rx_i (ALERT_RX_DEFAULT), .alert_tx_o (timer_alert),
     .intr_timer_expired_hart0_timer0_o (irq_timer)
+  );
+
+  // ---------------------------------------------------------------- host mailbox
+
+  logic        mbox_req, mbox_we, mbox_rvalid;
+  logic [9:0]  mbox_addr;
+  logic [31:0] mbox_wdata, mbox_wmask, mbox_rdata;
+
+  tlul_adapter_sram #(
+    .SramAw            (10),
+    .CmdIntgCheck      (1'b1),
+    .EnableRspIntgGen  (1'b1),
+    .EnableDataIntgGen (1'b1)
+  ) u_mailbox_adapter (
+    .clk_i, .rst_ni,
+    .tl_i            (peri_h2d[PeriMailbox]),
+    .tl_o            (peri_d2h[PeriMailbox]),
+    .en_ifetch_i     (MuBi4False), // never run code from here
+    .req_o           (mbox_req),
+    .req_type_o      (),
+    .gnt_i           (1'b1),
+    .we_o            (mbox_we),
+    .addr_o          (mbox_addr),
+    .wdata_o         (mbox_wdata),
+    .wmask_o         (mbox_wmask),
+    .intg_error_o    (mbox_intg_err),
+    .rdata_i         (mbox_rdata),
+    .rvalid_i        (mbox_rvalid),
+    .rerror_i        (2'b00),
+    .compound_txn_in_progress_o (),
+    .readback_en_i   (MuBi4False),
+    .readback_error_o(),
+    .wr_collision_i  (1'b0),
+    .write_pending_i (1'b0)
+  );
+
+  tpmv_mailbox u_mailbox (
+    .clk_i, .rst_ni,
+    .host_link_i, .host_req_i, .host_we_i, .host_addr_i, .host_be_i, .host_wdata_i,
+    .host_done_o, .host_rdata_o,
+    .fw_req_i    (mbox_req),
+    .fw_we_i     (mbox_we),
+    .fw_addr_i   (mbox_addr),
+    .fw_be_i     ({mbox_wmask[24], mbox_wmask[16], mbox_wmask[8], mbox_wmask[0]}),
+    .fw_wdata_i  (mbox_wdata),
+    .fw_rvalid_o (mbox_rvalid),
+    .fw_rdata_o  (mbox_rdata)
   );
 
   // ---------------------------------------------------------------- random numbers

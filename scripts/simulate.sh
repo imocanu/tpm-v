@@ -1,8 +1,9 @@
 #!/bin/bash
 # Run the self test on the simulated core with Vivado's simulator.
 #
-#   scripts/simulate.sh [--checks] [NAME=VALUE ...]
+#   scripts/simulate.sh [--host] [--checks] [NAME=VALUE ...]
 #
+#   --host        play a PCIe host that sends commands to the firmware
 #   --checks      turn on OpenTitan's built-in assertions; OTBN then uses its
 #                 flip-flop registers, because its assertions need them
 #   NAME=VALUE    core parameters, such as AesMasked=0
@@ -12,13 +13,18 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(cd "${TPMV_WORK:-$root/build}" && pwd)
+bench=tb_core
+if [ "${1:-}" = --host ]; then
+  shift
+  bench=tb_host
+fi
 defines=(-d SYNTHESIS) # leaves out OpenTitan's assertions
 if [ "${1:-}" = --checks ]; then
   shift
   defines=()
   set -- OtbnFpgaRf=0 "$@"
 fi
-name=$(echo sim "$@" | tr ' =' '-_')
+name=$(echo "$bench" "$@" | tr ' =' '-_')
 out=$work/$name
 vivado_data=$(dirname "$(dirname "$(readlink -f "$(command -v xvlog)")")")/data
 
@@ -51,15 +57,15 @@ generics=()
 for g in "$@"; do generics+=(-generic_top "$g"); done
 
 xvlog -sv -d FPGA_XILINX=1 -d PRIM_DEFAULT_IMPL=prim_pkg::ImplXilinx "${defines[@]}" \
-  -f sources.f "$root/sim/tb_core.sv" "$vivado_data/verilog/src/glbl.v" > compile.log ||
+  -f sources.f "$root/rtl/tpmv_pcie_tlp.sv" "$root/rtl/tpmv_host_cdc.sv" "$root/sim/$bench.sv" "$vivado_data/verilog/src/glbl.v" > compile.log ||
   { grep -E "^ERROR" compile.log | head -20; exit 1; }
 # -O0: with its optimiser on, xelab 2026.1 gets aes_mix_single_column wrong
 # --relax: Ibex drives its unused cache alerts with the same constant once per way
 xelab -O0 --relax --mt 8 -L unisims_ver --timescale 1ns/1ps --debug off "${generics[@]}" -s tb \
-  work.tb_core work.glbl > elaborate.log ||
+  work.$bench work.glbl > elaborate.log ||
   { grep -E "^ERROR" elaborate.log | head -20; exit 1; }
 xsim tb -R > run.log || true
-grep -E "^\[|^RESULT|^Fatal" run.log || true
+grep -E "^\[|^RESULT|^Fatal|^FATAL" run.log || true
 # IbexAlertMajorInternalX: left undriven by Ibex without SecureIbex; not used then
 failed=$(grep "ASSERT FAILED" run.log | grep -v IbexAlertMajorInternalX | sed 's/.*\[ASSERT FAILED\]//' | sort | uniq -c || true)
 if [ -n "$failed" ]; then

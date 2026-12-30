@@ -28,6 +28,7 @@ filesets:
     files:
       - rtl/tpmv_pkg.sv
       - rtl/tpmv_noise_placeholder.sv
+      - rtl/tpmv_mailbox.sv
       - rtl/tpmv_core.sv
     file_type: systemVerilogSource
 

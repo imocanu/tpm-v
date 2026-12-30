@@ -21,10 +21,12 @@ module core_top #(
     .clk_i (clk), .rst_ni (rst_n),
     .uart_rx_i (1'b1), .uart_tx_o (),
     .gpio_i ('0), .gpio_o (gpio),
+    .host_link_i (1'b0), .host_req_i (1'b0), .host_we_i (1'b0), .host_addr_i ('0),
+    .host_be_i ('0), .host_wdata_i ('0), .host_done_o (), .host_rdata_o (),
     .alert_o (alert)
   );
 
-  tpmv_jtag_status u_status (.clk_i (clk), .gpio_i (gpio), .alert_i (alert));
+  tpmv_jtag_status u_status (.clk_i (clk), .gpio_i (gpio), .alert_i (alert), .link_i ('0));
 
   assign led_o = {alert, gpio[1], gpio[0], gpio[2]};
 
