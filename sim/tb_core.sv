@@ -20,7 +20,9 @@ module tb_core #(
   ) dut (
     .clk_i (clk), .rst_ni (rst_n),
     .uart_rx_i (1'b1), .uart_tx_o (tx),
-    .gpio_i ({15'h0, ask_alert}), .gpio_o (gpio), .alert_o (alert)
+    .gpio_i ({15'h0, ask_alert}), .gpio_o (gpio), .alert_o (alert),
+    .host_link_i (1'b0), .host_req_i (1'b0), .host_we_i (1'b0), .host_addr_i ('0),
+    .host_be_i ('0), .host_wdata_i ('0), .host_done_o (), .host_rdata_o ()
   );
 
   initial begin

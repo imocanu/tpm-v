@@ -1,5 +1,6 @@
 // Self test of the shared core, run from the boot ROM: checks every block
 // against known answers and shows the verdict on the GPIO outputs.
+// After that it answers commands from the host (host.c).
 //
 // GPIO out: bit 0 passed, bit 1 failed, bit 2 running (blinks), bits 15:8 test
 // number, bits 31:16 failure detail.
@@ -14,6 +15,7 @@
 #include "otbn_regs.h"
 #include "uart_regs.h"
 #include "otbn_add.h"
+#include "host.h"
 
 #define UART 0x40000000u
 #define GPIO 0x40040000u
@@ -39,6 +41,7 @@ static void show(uint32_t bits) { REG(GPIO, GPIO_DIRECT_OUT) = bits | test << 8;
 
 __attribute__((noreturn)) void fail(uint32_t detail) {
   show(detail << 16 | 2);
+  host_fatal();
   for (;;) asm volatile("wfi");
 }
 
@@ -82,22 +85,26 @@ static void test_ram(void) {
 
 // ---- 2: SHA-256 of "abc" (FIPS 180-4)
 
-static void test_hmac(void) {
-  static const uint32_t want[8] = {0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223,
-                                   0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad};
-  begin(2);
+void sha256(const uint8_t *data, uint32_t length, uint32_t digest[8]) {
   // Message bytes arrive in order; digest words are read most significant first.
   REG(HMAC, HMAC_CFG) = BIT(HMAC_CFG_SHA_EN) |
                         HMAC_CFG_DIGEST_SIZE_VALUE_SHA2_256 << HMAC_CFG_DIGEST_SIZE_OFFSET |
                         HMAC_CFG_KEY_LENGTH_VALUE_KEY_256 << HMAC_CFG_KEY_LENGTH_OFFSET;
   REG(HMAC, HMAC_CMD) = BIT(HMAC_CMD_HASH_START);
-  for (const char *p = "abc"; *p; p++) {
-    *(volatile uint8_t *)(HMAC + HMAC_MSG_FIFO_REG_OFFSET) = (uint8_t)*p;
-  }
+  while (length--) *(volatile uint8_t *)(HMAC + HMAC_MSG_FIFO_REG_OFFSET) = *data++;
   REG(HMAC, HMAC_CMD) = BIT(HMAC_CMD_HASH_PROCESS);
   WAIT(HMAC, HMAC_INTR_STATE, 1, 1, 1);
-  for (uint32_t i = 0; i < 8; i++) check((&REG(HMAC, HMAC_DIGEST_0))[i] == want[i], 2 + i);
+  for (uint32_t i = 0; i < 8; i++) digest[i] = (&REG(HMAC, HMAC_DIGEST_0))[i];
   REG(HMAC, HMAC_INTR_STATE) = 1;
+}
+
+static void test_hmac(void) {
+  static const uint32_t want[8] = {0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223,
+                                   0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad};
+  begin(2);
+  uint32_t digest[8];
+  sha256((const uint8_t *)"abc", 3, digest);
+  for (uint32_t i = 0; i < 8; i++) check(digest[i] == want[i], 2 + i);
 }
 
 // ---- 3: random numbers, from the noise source to firmware
@@ -237,11 +244,10 @@ int main(void) {
   begin(7);
   check(!(REG(GPIO, GPIO_DATA_IN) >> 31), 1);  // no block raised an alert
 
-  for (uint32_t blink = 0;; blink ^= 4) {
-    show(1 | blink);
-    for (volatile uint32_t i = 0; i < CLK_HZ / 20; i++) {
-      // GPIO input 0 asks for a test alert; only the testbench drives it
-      if (REG(GPIO, GPIO_DATA_IN) & 1) REG(HMAC, HMAC_ALERT_TEST) = 1;
-    }
+  // Serve the host. GPIO input 0 asks for a test alert; only the testbench drives it.
+  for (uint32_t n = 0;; n++) {
+    if (n % (1 << 18) == 0) show(1 | (n >> 16 & 4));
+    host_poll();
+    if (REG(GPIO, GPIO_DATA_IN) & 1) REG(HMAC, HMAC_ALERT_TEST) = 1;
   }
 }

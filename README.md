@@ -31,9 +31,9 @@ Early development.
 | K7-480T board files and LED bring-up design | Works on a card |
 | OpenTitan Earl Grey on the K7-480T | Fit test routes and meets timing at 24 MHz |
 | [Shared core](docs/core.md): CPU and crypto blocks | Self test passes on the K7-480T; fits both boards at 24 MHz |
-| PCIe link to the host | Not started |
-| Boot ROM and firmware | Not started |
-| TPM 2.0 commands | Not started |
+| [PCIe link](docs/pcie.md) to the host | Works on the K7-480T; NiteFury II later |
+| Boot ROM and firmware | Self test and command loop only; no secure boot |
+| TPM 2.0 commands | Startup, SelfTest and Hash (SHA-256) |
 
 ## Design
 
@@ -42,8 +42,8 @@ Early development.
   accelerators. The random number source is still a predictable placeholder.
 - **Reference:** [Caliptra](https://github.com/chipsalliance/Caliptra), for
   attestation and post-quantum cryptography.
-- **Host link:** PCIe. OpenTitan has no PCIe block, so this project has to add
-  one.
+- **Host link:** PCIe. OpenTitan has no PCIe block, so this project adds [its
+  own](docs/pcie.md). The host reaches only a command mailbox.
 
 ## Boards
 
@@ -72,6 +72,7 @@ To build the shared core for either board, follow [docs/core.md](docs/core.md).
 |---|---|
 | `boards/` | Pins, constraints and notes for each board |
 | `bringup/` | First design to load on a new card |
+| `host/` | Program that sends commands to the card |
 | `docs/` | The shared core: contents, limits, results |
 | `rtl/` | The shared core |
 | `scripts/` | Fetch OpenTitan, build the self test, simulate |

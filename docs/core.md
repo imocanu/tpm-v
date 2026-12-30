@@ -13,9 +13,10 @@ small top level of our own. OpenTitan itself is not copied here:
 | AES | AES-128/192/256, masked against power analysis |
 | entropy_src, CSRNG, EDN | Random number path |
 | UART, GPIO, timer | Console, status, time |
+| Mailbox | The host's only way in, over [PCIe](pcie.md) on the K7-480T |
 | Memory | 32 KB boot ROM, 128 KB RAM |
 
-Not in the shared core: KMAC, key manager, SPI TPM interface, PCIe, debug
+Not in the shared core: KMAC, key manager, SPI TPM interface, debug
 module, OTP, flash controller, life cycle controller and alert handler. The
 addresses are the Earl Grey ones, so OpenTitan register headers and drivers fit.
 
@@ -36,7 +37,8 @@ This is a prototype. Do not put real secrets in it.
 ## Self test
 
 The boot ROM holds `sw/selftest`: RAM, SHA-256, random numbers, AES, OTBN, UART
-and alerts. GPIO bit 0 means pass, bit 1 fail, bits 15:8 the test number.
+and alerts. After it passes, the program answers [commands from the
+host](pcie.md). GPIO bit 0 means pass, bit 1 fail, bits 15:8 the test number.
 
 | Meaning | K7-480T | NiteFury II |
 |---|---|---|
@@ -47,7 +49,8 @@ and alerts. GPIO bit 0 means pass, bit 1 fail, bits 15:8 the test number.
 
 ## Fit and timing
 
-Vivado 2026.1, 24 MHz, masked AES, self test in the boot ROM, no PCIe:
+The core before the mailbox and the PCIe link were added ([with them](pcie.md#results)).
+Vivado 2026.1, 24 MHz, masked AES, self test in the boot ROM:
 
 | | K7-480T | NiteFury II |
 |---|---|---|

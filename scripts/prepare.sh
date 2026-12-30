@@ -64,7 +64,7 @@ words = struct.unpack(f"<{len(data) // 4}I", data)
 print("static const uint32_t otbn_add[] = {%s};" % ", ".join(f"0x{w:08x}" for w in words))
 EOF
 "${riscv}gcc" -march=rv32imc_zicsr -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -nostdlib -Wl,--build-id=none \
-  -T "$src/link.ld" -I. -o selftest.elf "$src/crt0.S" "$src/selftest.c" -lgcc
+  -T "$src/link.ld" -I. -I"$src" -o selftest.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" -lgcc
 "${riscv}objcopy" -O binary selftest.elf selftest.bin
 python3 - selftest.bin > selftest.vmem <<'EOF'
 import sys
