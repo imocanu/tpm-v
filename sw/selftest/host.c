@@ -1,7 +1,6 @@
 // Commands from the host, in TPM 2.0 format, through the mailbox.
 //
-// Only Startup, SelfTest and Hash (SHA-256) exist so far. GetRandom is left out
-// on purpose: the noise source is still a predictable placeholder.
+// Only Startup, SelfTest, GetRandom and Hash (SHA-256) exist so far.
 #include "host.h"
 
 #define MAILBOX 0x42000000u
@@ -13,7 +12,7 @@
 
 enum {
   kNoSessions = 0x8001,
-  kStartup = 0x144, kSelfTest = 0x143, kHash = 0x17d,
+  kStartup = 0x144, kSelfTest = 0x143, kGetRandom = 0x17b, kHash = 0x17d,
   kSuccess = 0, kBadTag = 0x01e, kInitialize = 0x100, kCommandSize = 0x142,
   kCommandCode = 0x143, kInsufficient = 0x09a, kSize = 0x095, kValue = 0x084, kHashAlg = 0x083,
   kSha256 = 0x000b, kTicketHashcheck = 0x8024,
@@ -57,6 +56,19 @@ static uint32_t run(uint32_t size, uint32_t *end) {
       if (size > 11) return kSize;
       if (buf.byte[10] > 1) return kValue | PARAMETER(1);
       return kSuccess;
+    case kGetRandom: {
+      if (size < 12) return kInsufficient | PARAMETER(1);
+      if (size > 12) return kSize;
+      uint32_t length = get(10, 2);
+      if (length > 32) length = 32;  // at most one digest, as the TPM standard says
+      uint32_t r[8];
+      random_words(r);
+      put(10, 2, length);
+      for (uint32_t i = 0; i < length; i++) buf.byte[12 + i] = (uint8_t)(r[i / 4] >> 8 * (i % 4));
+      for (uint32_t i = 0; i < 8; i++) ((volatile uint32_t *)r)[i] = 0;
+      *end = 12 + length;
+      return kSuccess;
+    }
     case kHash: {
       if (size < 12) return kInsufficient | PARAMETER(1);
       uint32_t length = get(10, 2);

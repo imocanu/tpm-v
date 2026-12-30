@@ -39,7 +39,7 @@ module tb_host #(
   );
   tpmv_core #(
     .AesMasked(AesMasked), .SecureIbex(SecureIbex), .OtbnFpgaRf(OtbnFpgaRf),
-    .RomInitFile("selftest.vmem")
+    .NoisePeriod(16), .RomInitFile("selftest.vmem")
   ) dut (
     .clk_i (clk), .rst_ni (rst_n), .uart_rx_i (1'b1), .uart_tx_o (), .gpio_i ('0), .gpio_o (gpio),
     .host_link_i (link), .host_req_i (c_req), .host_we_i (c_we), .host_addr_i (c_addr),
@@ -312,7 +312,27 @@ module tb_host #(
     command({"8001000000150000017d0003616263", "0004", "40000007"}, {Refused, "000002c3"}, "SHA-1 refused");
     command("80010000000c0000017dffff", {Refused, "000001d5"}, "Hash input too long");
     command("80010000000c0000017d0010", {Refused, "000001da"}, "Hash input missing");
-    command("80010000000c0000017b0010", {Refused, "00000143"}, "GetRandom not offered");
+    begin
+      bytes_t first;
+      for (int n = 0; n < 2; n++) begin
+        write(CtrlReq, {32'h1});
+        load(hex("80010000000c0000017b0040")); // 64 bytes asked, 32 given
+        write(Start, {32'h1});
+        finish_command(r);
+        check(r.size() == 44 && r[5] == 44 && r[9] == 0 && r[11] == 32, "GetRandom: header");
+        if (n == 0) first = r;
+      end
+      ok = 1'b1;
+      for (int i = 12; i < 44; i += 4) begin
+        logic [31:0] x, y;
+        x = {r[i], r[i+1], r[i+2], r[i+3]};
+        y = {first[i], first[i+1], first[i+2], first[i+3]};
+        if (x == y || x == 0) ok = 1'b0;
+      end
+      check(ok, "GetRandom: two answers differ in every word");
+    end
+    command("80010000000c0000017b0000", {"80010000000c00000000", "0000"}, "GetRandom of nothing");
+    command("80010000000b0000017b00", {Refused, "000001da"}, "GetRandom too short");
     command("80020000000c0000017b0010", "00c40000000a0000001e", "wrong tag");
     command("800100000009", {Refused, "00000142"}, "size too small");
 
@@ -377,7 +397,7 @@ module tb_host #(
   end
 
   initial begin
-    #40ms;
+    #60ms;
     $display("RESULT FAIL: timeout");
     $finish;
   end

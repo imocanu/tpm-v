@@ -3,6 +3,7 @@
 
     sudo host/tpmv_host.py            find the card and test it
     sudo host/tpmv_host.py hash FILE  SHA-256 of a file of up to 1024 bytes
+    sudo host/tpmv_host.py random N   N random bytes, in hex
 
 Needs root: it maps the card's 4 KB window through /sys. It never enables bus
 mastering, so the card cannot reach the computer's memory.
@@ -99,6 +100,12 @@ class Card:
         if rc not in (0, RC_INITIALIZE):  # already started is fine
             raise OSError(f"Startup failed: {rc:#x}")
 
+    def random(self, length):
+        rc, out = self.command(GET_RANDOM, struct.pack(">H", length))
+        if rc:
+            raise OSError(f"GetRandom failed: {rc:#x}")
+        return out[2:]
+
     def sha256(self, data):
         rc, out = self.command(HASH, struct.pack(">H", len(data)) + data +
                                struct.pack(">HI", 0x000B, 0x40000007))
@@ -129,8 +136,15 @@ def test(card):
         ok &= card.sha256(data) == hashlib.sha256(data).digest()
     ms = (time.monotonic() - start) / count * 1000
     check(ok, f"{count} random messages, {ms:.2f} ms each")
-    check(card.command(GET_RANDOM, b"\0\x10")[0] == RC_COMMAND_CODE,
-          "random numbers not offered (no real noise source yet)")
+    check(card.command(0x17F, b"")[0] == RC_COMMAND_CODE, "unknown command refused")
+    count, start = 300, time.monotonic()
+    data = b"".join(card.random(32) for _ in range(count))
+    ms = (time.monotonic() - start) / count * 1000
+    # Only shows gross faults; docs/noise.md has the real measurements
+    ones = sum(map(int.bit_count, data)) / len(data) / 8
+    blocks = {data[i:i + 8] for i in range(0, len(data), 8)}
+    check(len(blocks) == count * 4 and abs(ones - 0.5) < 0.01,
+          f"{len(data)} random bytes, no repeats, {ones:.1%} ones, {ms:.2f} ms per 32")
     print("RESULT FAIL" if failed else "RESULT PASS")
     return failed != 0
 
@@ -147,6 +161,13 @@ def main():
             sys.exit("the file is longer than 1024 bytes")
         card.start()
         print(card.sha256(data).hex())
+    elif len(sys.argv) == 3 and sys.argv[1] == "random" and sys.argv[2].isdecimal():
+        card.start()
+        left = int(sys.argv[2])
+        while left > 0:
+            data = card.random(min(left, 32))
+            print(data.hex())
+            left -= len(data)
     elif len(sys.argv) == 1:
         sys.exit(test(card))
     else:

@@ -43,6 +43,8 @@ if {[file exists $board_dir/pcie_ep.tcl]} {
     foreach f {tpmv_pcie_tlp tpmv_host_cdc tpmv_pcie} { read_verilog -sv $root/rtl/$f.sv }
     lappend constraints $board_dir/pcie.xdc
 }
+# The place of the noise source, on boards where it has been measured
+if {[file exists $board_dir/noise.xdc]} { lappend constraints $board_dir/noise.xdc }
 read_xdc $constraints
 read_xdc $root/rtl/tpmv_jtag_status.xdc
 
@@ -55,6 +57,10 @@ report_utilization -hierarchical -hierarchical_depth 4 -file $out/synth_hier.rpt
 if {[info exists pcie_tx_pin] && [get_property PACKAGE_PIN [get_ports pcie_tx_p_o]] ne $pcie_tx_pin} {
     error "PCIe lane 0 is not on pin $pcie_tx_pin"
 }
+
+# Without its loops the noise source would be silent or predictable
+set rings [llength [get_cells -hierarchical -filter {NAME =~ *gen_ring*u_gate}]]
+if {$rings != 64} { error "$rings noise rings left, not 64" }
 
 opt_design
 place_design

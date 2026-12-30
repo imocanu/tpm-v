@@ -45,9 +45,9 @@ The layout is locality 0 of the TPM command response buffer (CRB) interface:
 |---|---|
 | TPM2_Startup | CLEAR only |
 | TPM2_SelfTest | reports the test run at power-on |
+| TPM2_GetRandom | up to 32 bytes, with fresh noise in every request |
 | TPM2_Hash | SHA-256, up to 1,024 bytes, null hierarchy |
 
-`TPM2_GetRandom` is left out on purpose until there is a real noise source.
 Linux's TPM driver does not know this device; `host/tpmv_host.py` talks to it
 from user space.
 
@@ -81,7 +81,9 @@ On a K7-480T card, 2026-12-30, in a Minisforum MS-A2 with Linux 6.12:
 - Link: Gen2 x1. The card is found after a restart, as above.
 - `host/tpmv_host.py` passes: self test, SHA-256 of 13 lengths and of 500 random
   messages, compared with Python's results. A short Hash command takes 0.14 ms.
-- FPGA use with the core: 95,536 LUTs (32%), 63.5 block RAMs (7%). Timing is met,
+- With the [noise source](noise.md) added, the test passes again on 2026-12-31,
+  now with 9,600 bytes from `TPM2_GetRandom`.
+- FPGA use with the core, before the noise source: 95,536 LUTs (32%), 63.5 block RAMs (7%). Timing is met,
   with 0.6 ns to spare on the slowest path.
 
 ## Simulate

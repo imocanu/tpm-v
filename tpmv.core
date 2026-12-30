@@ -27,7 +27,9 @@ filesets:
       - lowrisc:ip:edn
     files:
       - rtl/tpmv_pkg.sv
-      - rtl/tpmv_noise_placeholder.sv
+      - rtl/tpmv_ring.sv
+      - rtl/tpmv_rings.sv
+      - rtl/tpmv_noise.sv
       - rtl/tpmv_mailbox.sv
       - rtl/tpmv_core.sv
     file_type: systemVerilogSource

@@ -112,6 +112,55 @@ static void test_hmac(void) {
 enum { kInstantiate = 1, kReseed = 2, kGenerate = 3 };
 static uint32_t cmd(uint32_t id, uint32_t blocks) { return id | FALSE4 << 8 | blocks << 12; }
 
+// Health tests of the raw noise, for windows of 512 samples of 4 lines. The
+// source is taken to give at least 0.5 bit of entropy per bit; it measures far
+// better (docs/noise.md). Then a good source fails a test once in about 2^40
+// tries (SP 800-90B, section 4.4). The upper half is for a mode not used here.
+static void set_health_tests(void) {
+  static const struct { uint16_t reg, value, unused; } limit[] = {
+      {ENTROPY_SRC_REPCNT_THRESHOLDS_REG_OFFSET, 81, 0xffff},      // same bit in a row, per line
+      {ENTROPY_SRC_REPCNTS_THRESHOLDS_REG_OFFSET, 21, 0xffff},     // same 4 bits in a row
+      {ENTROPY_SRC_ADAPTP_HI_THRESHOLDS_REG_OFFSET, 432, 0xffff},  // ones per line
+      {ENTROPY_SRC_ADAPTP_LO_THRESHOLDS_REG_OFFSET, 512 - 432, 0},
+      {ENTROPY_SRC_BUCKET_THRESHOLDS_REG_OFFSET, 201, 0xffff},     // most frequent 4 bits
+      {ENTROPY_SRC_MARKOV_HI_THRESHOLDS_REG_OFFSET, 229, 0xffff},  // changes in 256 pairs
+      {ENTROPY_SRC_MARKOV_LO_THRESHOLDS_REG_OFFSET, 256 - 229, 0},
+  };
+  for (uint32_t i = 0; i < sizeof limit / sizeof *limit; i++) {
+    uint32_t value = limit[i].value | (uint32_t)limit[i].unused << 16;
+    WORD(ENTROPY_SRC + limit[i].reg) = value;
+    check(WORD(ENTROPY_SRC + limit[i].reg) == value, 16 + i);
+  }
+}
+
+// One command to firmware's own random stream
+static void csrng(uint32_t command, uint32_t detail) {
+  const uint32_t ready = BIT(CSRNG_SW_CMD_STS_CMD_RDY);
+  const uint32_t done = BIT(CSRNG_SW_CMD_STS_CMD_ACK) | 7u << CSRNG_SW_CMD_STS_CMD_STS_OFFSET;
+  WAIT(CSRNG, CSRNG_SW_CMD_STS, ready, ready, 1);
+  REG(CSRNG, CSRNG_CMD_REQ) = command;
+  WAIT(CSRNG, CSRNG_SW_CMD_STS, done, BIT(CSRNG_SW_CMD_STS_CMD_ACK), detail);
+}
+
+static void generate(uint32_t r[8]) {
+  WAIT(CSRNG, CSRNG_SW_CMD_STS, BIT(CSRNG_SW_CMD_STS_CMD_RDY), BIT(CSRNG_SW_CMD_STS_CMD_RDY), 1);
+  REG(CSRNG, CSRNG_CMD_REQ) = cmd(kGenerate, 2);
+  for (uint32_t i = 0; i < 8; i++) {
+    if (i % 4 == 0) WAIT(CSRNG, CSRNG_GENBITS_VLD, 1, 1, 3);
+    r[i] = REG(CSRNG, CSRNG_GENBITS);
+  }
+}
+
+// For the host. Fresh noise goes into every request; if the noise has failed,
+// this fails the device.
+void random_words(uint32_t r[8]) {
+  const uint32_t before = test;
+  test = 3;
+  csrng(cmd(kReseed, 0), 7);
+  generate(r);
+  test = before;
+}
+
 static void test_random(void) {
   begin(3);
   REG(ENTROPY_SRC, ENTROPY_SRC_CONF) =
@@ -119,6 +168,7 @@ static void test_random(void) {
       TRUE4 << ENTROPY_SRC_CONF_RNG_FIPS_OFFSET | FALSE4 << ENTROPY_SRC_CONF_RNG_BIT_ENABLE_OFFSET |
       FALSE4 << ENTROPY_SRC_CONF_THRESHOLD_SCOPE_OFFSET |
       FALSE4 << ENTROPY_SRC_CONF_ENTROPY_DATA_REG_ENABLE_OFFSET;
+  set_health_tests();
   REG(ENTROPY_SRC, ENTROPY_SRC_MODULE_ENABLE) = TRUE4;
   REG(CSRNG, CSRNG_CTRL) = TRUE4 << CSRNG_CTRL_ENABLE_OFFSET |
                            TRUE4 << CSRNG_CTRL_SW_APP_ENABLE_OFFSET |
@@ -126,17 +176,9 @@ static void test_random(void) {
                            FALSE4 << CSRNG_CTRL_FIPS_FORCE_ENABLE_OFFSET;
 
   // Firmware's own stream: two blocks must differ
-  const uint32_t ready = BIT(CSRNG_SW_CMD_STS_CMD_RDY);
-  const uint32_t done = BIT(CSRNG_SW_CMD_STS_CMD_ACK) | 7u << CSRNG_SW_CMD_STS_CMD_STS_OFFSET;
-  WAIT(CSRNG, CSRNG_SW_CMD_STS, ready, ready, 1);
-  REG(CSRNG, CSRNG_CMD_REQ) = cmd(kInstantiate, 0);
-  WAIT(CSRNG, CSRNG_SW_CMD_STS, done, BIT(CSRNG_SW_CMD_STS_CMD_ACK), 2);
-  REG(CSRNG, CSRNG_CMD_REQ) = cmd(kGenerate, 2);
+  csrng(cmd(kInstantiate, 0), 2);
   uint32_t r[8];
-  for (uint32_t i = 0; i < 8; i++) {
-    if (i % 4 == 0) WAIT(CSRNG, CSRNG_GENBITS_VLD, 1, 1, 3);
-    r[i] = REG(CSRNG, CSRNG_GENBITS);
-  }
+  generate(r);
   uint32_t same = 0;
   for (uint32_t i = 0; i < 8; i++) {
     for (uint32_t j = 0; j < i; j++) same += r[i] == r[j];

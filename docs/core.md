@@ -11,7 +11,7 @@ small top level of our own. OpenTitan itself is not copied here:
 | OTBN | Big-number unit for RSA and elliptic curves |
 | HMAC | SHA-256/384/512 and HMAC |
 | AES | AES-128/192/256, masked against power analysis |
-| entropy_src, CSRNG, EDN | Random number path |
+| entropy_src, CSRNG, EDN | Random numbers, from our own [noise source](noise.md) |
 | UART, GPIO, timer | Console, status, time |
 | Mailbox | The host's only way in, over [PCIe](pcie.md) on the K7-480T |
 | Memory | 32 KB boot ROM, 128 KB RAM |
@@ -24,9 +24,8 @@ addresses are the Earl Grey ones, so OpenTitan register headers and drivers fit.
 
 This is a prototype. Do not put real secrets in it.
 
-- **The random numbers are predictable.** `rtl/tpmv_noise_placeholder.sv` is a
-  fixed shift register, not a noise source. Every key made with it can be
-  guessed. A real noise source has to replace it first.
+- The [noise source](noise.md) has been measured on one K7-480T card only, and
+  is not certified. It has not been measured on a NiteFury II.
 - OTBN's memory scrambling key is a constant.
 - There is nowhere to store a key permanently.
 - Alerts only light an LED and set a GPIO bit; nothing is erased.
