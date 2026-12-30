@@ -1,0 +1,54 @@
+CAPI=2:
+# FuseSoC description of the shared core. It exists to collect the OpenTitan
+# sources; scripts/prepare.sh runs it.
+name: "tpmv:core:tpmv_core:0.1"
+description: "tpm-v shared security core"
+filesets:
+  rtl:
+    depend:
+      # Constants that OpenTitan expects its chip-level design to provide
+      - lowrisc:constants:top_pkg
+      - lowrisc:constants:jtag_id_pkg
+      - lowrisc:prim_xilinx:earlgrey_xilinx_prim_pkg
+      - lowrisc:ibex:ibex_top
+      - lowrisc:ip:tlul
+      - lowrisc:tlul:adapter_host
+      - lowrisc:prim:all
+      - lowrisc:prim:ram_1p_adv
+      - lowrisc:prim:rom_adv
+      - lowrisc:ip:uart
+      - lowrisc:ip:gpio
+      - lowrisc:ip:rv_timer
+      - lowrisc:ip:aes
+      - lowrisc:ip:hmac
+      - lowrisc:ip:otbn
+      - lowrisc:ip:entropy_src
+      - lowrisc:ip:csrng
+      - lowrisc:ip:edn
+    files:
+      - rtl/tpmv_pkg.sv
+      - rtl/tpmv_noise_placeholder.sv
+      - rtl/tpmv_core.sv
+    file_type: systemVerilogSource
+
+parameters:
+  PRIM_DEFAULT_IMPL:
+    datatype: str
+    paramtype: vlogdefine
+    default: prim_pkg::ImplXilinx
+  FPGA_XILINX:
+    datatype: bool
+    paramtype: vlogdefine
+    default: true
+
+targets:
+  default: &default
+    filesets: [rtl]
+    toplevel: tpmv_core
+  synth:
+    <<: *default
+    default_tool: vivado
+    parameters: [PRIM_DEFAULT_IMPL, FPGA_XILINX]
+    tools:
+      vivado:
+        part: xc7k480tffg1156-2
