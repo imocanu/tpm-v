@@ -28,6 +28,7 @@ mastering, so the card cannot reach the computer's memory.
 """
 import base64
 import ctypes
+import fcntl
 import getpass
 import hashlib
 import hmac
@@ -92,9 +93,9 @@ class Card:
         if self.text("enable") == "0":
             with open(f"{path}/enable", "w") as f:  # switches the memory window on
                 f.write("1")
-        fd = os.open(f"{path}/resource0", os.O_RDWR | os.O_SYNC)
-        self.map = mmap.mmap(fd, 4096)
-        os.close(fd)
+        self.file = os.open(f"{path}/resource0", os.O_RDWR | os.O_SYNC)
+        self.take()
+        self.map = mmap.mmap(self.file, 4096)
         # 32-bit accesses only; Python's own slicing would use any size
         self.reg = (ctypes.c_uint32 * 1024).from_buffer(self.map)
         if self.read(INTF_ID) != CRB_ID:
@@ -102,6 +103,22 @@ class Card:
         self.write(LOC_CTRL, 1)
         if not self.read(LOC_STS) & 1:
             raise OSError("the card did not grant access")
+
+    def take(self, seconds=10):
+        """Two programs at once would mix up their commands. Held until close or exit."""
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                return fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise OSError("another program is using the card") from None
+            time.sleep(0.02)
+
+    def close(self):
+        del self.reg
+        self.map.close()
+        os.close(self.file)
 
     def text(self, name):
         with open(f"{self.path}/{name}") as f:

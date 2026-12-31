@@ -1,7 +1,7 @@
 # TPM commands
 
 What the card understands of TPM 2.0, and how the standard program collection
-[tpm2-tools](https://github.com/tpm2-software/tpm2-tools) gets along with it.
+[tpm2-tools](https://github.com/tpm2-software/tpm2-tools) works with it.
 
 The formats follow revision 1.59 of the TPM 2.0 library, and the card reports that
 revision. It has only a small part of the standard and is not certified.
@@ -58,15 +58,37 @@ Making it again gives the same key.
 
 ## tpm2-tools
 
-These work with the real command firmware running on a computer
-(`scripts/test_tools.sh`):
+The tools reach the card through a bridge, a small program on the host. It needs root,
+the tools do not:
+
+```bash
+sudo host/tpmv_host.py unlock             # to use keys
+sudo host/tpmv_bridge.py                  # runs until Ctrl+C
+```
+
+In another terminal, from the same folder:
+
+```bash
+export TPM2TOOLS_TCTI="cmd:$PWD/host/tpmv_bridge.py client"
+tpm2_getrandom --hex 16
+```
+
+The bridge
+
+- listens on `/run/tpmv.sock`, which only root and the user who ran `sudo` can open.
+  Every program of that user can then use the card's keys while the storage is unlocked.
+- passes on standard TPM commands only. Setup, unlock, erase and the other commands of
+  the key storage stay with `sudo host/tpmv_host.py`, which works beside it.
+- serves one program at a time; the next one waits.
+- sends `TPM2_Startup` itself, and removes the keys and sessions that a program left in
+  the card. So a key must be saved to a file (`-c`), and `tpm2_flushcontext` is not
+  needed.
+
+These tools work:
 
 `tpm2_startup`, `tpm2_shutdown`, `tpm2_selftest`, `tpm2_gettestresult`, `tpm2_getcap`,
 `tpm2_getrandom`, `tpm2_hash`, `tpm2_createprimary`, `tpm2_readpublic`, `tpm2_sign`,
 `tpm2_flushcontext`
-
-They do not reach the card itself yet: that needs a bridge on the host
-([planning](../PLANNING.md)).
 
 Some things to know:
 
@@ -77,8 +99,6 @@ Some things to know:
     -a 'fixedtpm|fixedparent|sensitivedataorigin|userwithauth|noda|sign' -c key.ctx
   ```
 
-- Each tool leaves its key loaded, and there is room for three. After "out of memory for
-  object contexts", run `tpm2_flushcontext -t`.
 - For a file of more than 1,024 bytes, `tpm2_sign` and `tpm2_hash` use commands that the
   card does not have. Make the digest with another program and sign it with
   `tpm2_sign -d -s ecdsa`.
@@ -87,7 +107,8 @@ Some things to know:
 
 ```bash
 scripts/test_keys.sh                      # every command and rule, seconds
-scripts/test_tools.sh                     # the same, then the real tpm2-tools
+scripts/test_tools.sh                     # the same, then the real tpm2-tools and the bridge
+scripts/test_tools.sh --card              # the tools and the bridge with a card
 scripts/simulate.sh --host                # the short commands in the whole core
 scripts/simulate.sh --host Storage=5      # a key saved and loaded again in the whole core
 ```
@@ -95,7 +116,9 @@ scripts/simulate.sh --host Storage=5      # a key saved and loaded again in the 
 - `test_keys.sh` compiles the real firmware for the computer. Separate Python code makes
   and checks the HMACs. It flips every bit of an authorization, damages every byte of a
   saved key, and checks that the list of commands is true.
-- `test_tools.sh` needs tpm2-tools. It touches neither a card nor a TPM of the computer.
+- `test_tools.sh` needs tpm2-tools. It also tries what goes wrong: programs that stop in
+  the middle, damaged commands, a card that fails, and two programs at once. It never
+  uses the computer's own TPM.
 
 ## Results
 
@@ -109,4 +132,7 @@ On a K7-480T card, the same day (36.7 C, core at 0.95 V), `host/tpmv_host.py` pa
 reads the list of commands, saves a key, loads it again, and signs with an HMAC session.
 OpenSSL accepts the signature, and the public key is the same as with the design before.
 
-Not tried on the card: tpm2-tools itself, which needs the bridge.
+tpm2-tools work with the same card through the bridge, as a normal user. They make a key
+with and without a password, and OpenSSL accepts their signatures. The key is the one that
+`host/tpmv_host.py pubkey` gives. `tpm2_sign` takes about 0.1 s in all, of which the card
+needs 26 ms to load the key and 44 ms to sign.
