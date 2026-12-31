@@ -81,8 +81,8 @@ for section, name in ((".text", "run_p256"), (".data", "run_p256_data")):
     print(f"static const uint32_t {name}[] = {{%s}};" % ", ".join(f"0x{w:08x}" for w in words))
 symbols = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()}
 assert symbols["_dmem_data_start"] == 0
-wanted = "mode msg r s x y d0_io d1_io k0_io k1_io".split()
-wanted += ["MODE_" + m for m in "SIGN SIGN_CONFIG_K BASE_POINT_MULT ARITH_SHARE_SECRET_KEY".split()]
+wanted = "mode ok msg r s x y x_r d0_io d1_io k0_io k1_io".split()
+wanted += ["MODE_" + m for m in "SIGN SIGN_CONFIG_K VERIFY BASE_POINT_MULT ARITH_SHARE_SECRET_KEY".split()]
 print("enum { %s };" % ", ".join(f"P256_{n} = {symbols[n]:#x}" for n in wanted))
 EOF
 # Three images: the real one, and two for simulation with fewer passphrase rounds, the
@@ -100,5 +100,6 @@ for i in range(0, len(data), 4):
     print(f"{int.from_bytes(data[i:i + 4], 'little'):08x}")
 EOF
 "${riscv}size" $name.elf
+"${riscv}nm" $name.elf | awk '$3 == "slot" {print $1}' > $name.slot  # for a test that damages a key
 done
 echo "prepared in $work"

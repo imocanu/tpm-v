@@ -12,8 +12,6 @@ The K7-480T comes first; the NiteFury II follows with the same core.
       is used for anything.
 - [ ] Losing power during a flash write: only simulated so far. Decide whether to try it
       on a card.
-- [ ] Check every signature inside the card before it goes out, so that a fault cannot
-      reveal the key.
 - [ ] Measure the noise source with the finished core beside it, and at other
       temperatures.
 

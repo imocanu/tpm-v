@@ -332,7 +332,7 @@ static uint32_t sign(cursor_t *c, uint32_t *end) {
   if (length != 0) return kTicket | PARAMETER(3);
   if (c->at != c->end) return kSize;
 
-  p256_sign(&slot[i].key, digest, r, s);
+  p256_sign(&slot[i].key, slot[i].x, slot[i].y, digest, r, s);  // checks it, too
 
   c->at = 14;
   put(c, 2, kAlgEcdsa);

@@ -8,8 +8,8 @@
 #   --checks      turn on OpenTitan's built-in assertions; OTBN then uses its
 #                 flip-flop registers, because its assertions need them
 #   NAME=VALUE    core parameters, such as AesMasked=0; with --host, Storage=1 tests
-#                 the key storage, Storage=2 what happens when it is interrupted, and
-#                 Storage=3 a signing key (minutes)
+#                 the key storage, Storage=2 what happens when it is interrupted,
+#                 Storage=3 a signing key, and Storage=4 a damaged one (minutes)
 #
 # Needs scripts/prepare.sh first, and the Vivado programs on the PATH.
 set -euo pipefail
@@ -46,6 +46,7 @@ export CPATH=/usr/include/$arch${CPATH:+:$CPATH}
 mkdir -p "$out"
 cd "$out"
 cp "$work/sw/$image.vmem" selftest.vmem
+cp "$work/sw/$image.slot" slot.txt
 
 # File list and include folders from the FuseSoC result
 proj=$work/core/out/synth-vivado

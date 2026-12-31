@@ -77,7 +77,9 @@ void p256_make(const uint32_t seed[10], p256_key_t *key, uint8_t x[32], uint8_t 
   BN_bn2binpad(py, y, 32);
   BN_free(d); BN_free(px); BN_free(py);
 }
-void p256_sign(const p256_key_t *key, const uint8_t digest[32], uint8_t r[32], uint8_t s[32]) {
+void p256_sign(const p256_key_t *key, const uint8_t x_[32], const uint8_t y_[32],
+               const uint8_t digest[32], uint8_t r[32], uint8_t s[32]) {
+  (void)x_, (void)y_;  // the check of the signature is not played here
   const BN *n = EC_GROUP_get0_order(group);
   uint8_t b[32];
   RAND_bytes(b, 32);

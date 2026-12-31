@@ -47,6 +47,23 @@ class FakeCard(host.Card):
         return answer
 
 
+class StoppedCard(host.Card):
+    def __init__(self):
+        pass
+
+    def read(self, offset):
+        return 1
+
+    def write(self, offset, value):
+        pass
+
+
+try:
+    StoppedCard().start()
+    raise AssertionError("a stopped card was not noticed")
+except OSError as error:
+    assert "has stopped" in str(error)
+
 card = FakeCard()
 
 

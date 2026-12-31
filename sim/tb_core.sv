@@ -74,7 +74,7 @@ module tb_core #(
   initial begin
     fork
       wait (gpio[0] || gpio[1]);
-      #60ms;
+      #150ms;
     join_any
     if (!(gpio[0] || gpio[1])) $display("RESULT FAIL: timeout in test %0d", gpio[15:8]);
     else if (gpio[1])          $display("RESULT FAIL: test %0d, detail %0d", gpio[15:8], gpio[31:16]);
