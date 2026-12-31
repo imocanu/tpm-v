@@ -17,9 +17,12 @@ The K7-480T comes first; the NiteFury II follows with the same core.
 
 ## 2. A TPM that other programs can use
 
-- [ ] TPM2_GetCapability, TPM2_Shutdown and the other commands that programs expect first
-- [ ] A driver or a bridge, so that `tpm2-tools` can talk to the card
-- [ ] HMAC and policy sessions, so that a password does not cross the bus in the clear
+- [ ] A bridge, so that `tpm2-tools` can talk to the card. The card has the
+      [commands](docs/commands.md) for it.
+- [ ] Hash sequences, so that the tools can hash and sign files of more than 1,024 bytes
+- [ ] Salted sessions and encrypted parameters, so that recorded traffic does not help to
+      guess a password, and a new key's password does not cross the link in the clear
+- [ ] Policy sessions, several sessions in one command, and saved sessions
 - [ ] An owner password, and a limit on wrong guesses
 - [ ] TPM2_Create and TPM2_Load: keys that the host stores, encrypted by the card
 - [ ] PCRs and TPM2_Quote: signed reports about what the computer has started

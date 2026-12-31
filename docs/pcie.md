@@ -41,15 +41,8 @@ The layout is locality 0 of the TPM command response buffer (CRB) interface:
 
 ## Commands
 
-| Command | Limits |
-|---|---|
-| TPM2_Startup | CLEAR only |
-| TPM2_SelfTest | reports the test run at power-on |
-| TPM2_GetRandom | up to 32 bytes, with fresh noise in every request |
-| TPM2_Hash | SHA-256, up to 1,024 bytes, null hierarchy |
-| TPM2_CreatePrimary, ReadPublic, Sign, FlushContext | [signing keys](keys.md) |
-
-Commands of this project's own serve the [key storage](storage.md#commands).
+The [TPM 2.0 commands](commands.md), and this project's own for the
+[key storage](storage.md#commands).
 
 Linux's TPM driver does not know this device; `host/tpmv_host.py` talks to it
 from user space.

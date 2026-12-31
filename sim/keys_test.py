@@ -185,7 +185,7 @@ P1, P2, P3, P4 = 0x1C0, 0x2C0, 0x3C0, 0x4C0
 for hierarchy in (0x4000000B, 0x4000000C, 0x40000007, 0x80000000, 0):
     refused(create(hierarchy=hierarchy), 0x185, "hierarchy")
 refused(create(session=password(b"x")), 0x9A2, "owner password")
-for session, code in ((password(session=0x02000000), 0x98B), (password(nonce=b"n"), 0x98F),
+for session, code in ((password(session=0x02000000), 0x918), (password(session=0x03000000), 0x98B), (password(nonce=b"n"), 0x98F),
                       (password(attributes=0x21), 0x982), (password(b"p" * 33), 0x995),
                       (struct.pack(">I", 8) + password()[4:], 0x144),
                       (struct.pack(">I", 0xFFFFFFFF) + password()[4:], 0x144),
@@ -212,6 +212,7 @@ refused(sign(0x80000000, digest, bytes.fromhex("0018000c")), P2 | 0x12, "SHA-384
 refused(sign(0x80000000, digest, bytes.fromhex("001a000b")), P2 | 0x12, "other scheme")
 refused(sign(0x80000000, digest, ticket=bytes.fromhex("8021400000070000")), P3 | 0x17, "wrong ticket")
 refused(sign(0x80000000, digest, ticket=bytes.fromhex("8024400000010020") + bytes(32)), P3 | 0x20, "ticket")
+refused(sign(0x80000000, digest, ticket=bytes.fromhex("8024400000010021") + bytes(33)), P3 | 0x20, "ticket")
 refused(sign(0x80000000, digest, tail=b"\0"), 0x95, "too long")
 for handle in (0x7FFFFFFF, 0x80000001, 0x80000003, 0, 0xFFFFFFFF, OWNER):
     refused(sign(handle, digest), 0x910, "handle")
@@ -221,6 +222,258 @@ for code in (0x131, 0x15D):
     refused(card.command(code, bytes(40)), 0x125, "no authorization")
 for code in (0x165, 0x173, 0x143, 0x17B, 0x20000001):
     refused(card.command(code, struct.pack(">I", 0x80000000), tag=SESSION), 0x145, "authorization")
+
+# ---- hash tickets: the card knows its own digests again
+flush(0x80000000)
+assert create()[0] == 0
+
+
+def hashed(data, hierarchy=OWNER):
+    return card.command(0x17D, sized(data) + struct.pack(">HI", 0xB, hierarchy))
+
+
+rc, out = hashed(b"abc")
+proof = check.swap(check.prf(secret, b"tpm-v owner proof"))
+ticket = out[34:]
+assert rc == 0 and out[:34] == sized(digest) and ticket == b"\x80\x24" + check.OWNER + \
+    sized(check.prf(proof, b"\x80\x24" + digest)), "hash ticket"
+assert sign(0x80000000, digest, ticket=ticket)[0] == 0
+refused(sign(0x80000000, bytes(32), ticket=ticket), P3 | 0x20, "ticket of another digest")
+for bit in (0, 7, 100, 255):
+    bad = bytearray(ticket)
+    bad[8 + bit // 8] ^= 1 << bit % 8
+    refused(sign(0x80000000, digest, ticket=bytes(bad)), P3 | 0x20, "damaged ticket")
+refused(sign(0x80000000, digest, ticket=ticket[:2] + struct.pack(">I", 0x40000007) + ticket[6:]), P3 | 0x20, "ticket")
+for data in (b"\xffTCG", b"\xffTCGxyz"):  # looks like a structure of the card's own
+    assert hashed(data) == (0, sized(hashlib.sha256(data).digest()) + NULL_TICKET)
+for data in (b"\xffTC", b"xffTCG"):
+    assert len(hashed(data)[1]) == 34 + 8 + 32
+assert hashed(b"abc", 0x40000007) == (0, sized(digest) + NULL_TICKET)
+refused(hashed(b"abc", 0x4000000B), P3 | 0x04, "hierarchy")
+
+# ---- small commands
+assert card.command(0x145, b"\0\0") == card.command(0x145, b"\0\1") == (0, b"")
+refused(card.command(0x145, b"\0\2"), P1 | 0x04, "Shutdown")
+refused(card.command(0x145, b"\0"), P1 | 0x1A, "Shutdown")
+refused(card.command(0x145, bytes(3)), 0x95, "Shutdown")
+assert card.command(0x17C) == (0, bytes(6))
+refused(card.command(0x17C, b"\0"), 0x95, "GetTestResult")
+
+# ---- saved keys
+for auth in (b"", b"secret"):
+    for area in points:
+        flush(0x80000000)
+        made = create(area, auth=auth)[1]
+        rc, saved = card.command(0x162, made[:4])
+        assert rc == 0 and saved[8:16] == bytes.fromhex("8000000040000001")
+        assert struct.unpack(">H", saved[16:18])[0] == len(saved) - 18 <= 64 + 92
+        # Nothing secret in the clear
+        key = check.private_key(secret, area).to_bytes(32, "big")
+        assert key[:8] not in saved and key[::-1][:8] not in saved and bytes(26) not in saved[18:50]
+        assert not auth or auth not in saved
+        rc, loaded = card.command(0x161, saved)
+        assert (rc, loaded) == (0, b"\x80\0\0\1"), "loaded beside the first"
+        assert public(0x80000000) == public(0x80000001)
+        rc, out = sign(0x80000001, digest, ECDSA, auth=auth)
+        assert rc == 0 and check.verify(points[area], digest, *check.signature(out))
+        refused(sign(0x80000001, digest, ECDSA, auth=b"wrong"), 0x9A2, "password of a loaded key")
+        assert card.command(0x162, made[:4])[1][18:50] != saved[18:50], "same encryption twice"
+        flush(0x80000001)
+other = card.command(0x162, made[:4])[1]
+refused(card.command(0x161, other[:8] + saved[8:]), P1 | 0x1F, "mixed contexts")
+refused(card.command(0x161, saved[:8] + other[8:]), P1 | 0x1F, "mixed contexts")
+for n in range(len(saved)):
+    assert card.command(0x161, saved[:n])[0] == P1 | 0x1A, "cut context"
+    bad = bytearray(saved)
+    bad[n] ^= 1 << random.randrange(8)
+    rc, out = card.command(0x161, bytes(bad))
+    assert rc in ((P1 | 0x15, P1 | 0x1A, 0x95) if n in (16, 17) else (P1 | 0x1F,)) and not out, "damaged context"
+refused(card.command(0x161, saved + b"\0"), 0x95, "too long")
+for size in (0, 63, 64 + 93):
+    refused(card.command(0x161, saved[:16] + sized(bytes(size))), P1 | 0x15, "size of a context")
+for handle in (0x80000001, 0x80000003, 0x02000000, OWNER):
+    refused(card.command(0x162, struct.pack(">I", handle)), 0x910, "context of nothing")
+assert card.command(0x161, saved)[0] == card.command(0x161, saved)[0] == 0
+refused(card.command(0x161, saved), 0x902, "no room")
+for lock in (lambda: card.storage(host.STORAGE_LOCK), lambda: card.line("reset")):
+    saved = card.command(0x162, struct.pack(">I", 0x80000000))[1]
+    lock()
+    refused(card.command(0x161, saved), P1 | 0x1F, "context while locked")
+    refused(hashed(b"abc"), 0x148, "ticket while locked")
+    card.storage(host.STORAGE_UNLOCK, b"another passphrase")
+    refused(card.command(0x161, saved), P1 | 0x1F, "context from before a lock")
+    assert create()[0] == 0
+    refused(card.command(0x161, saved), P1 | 0x1F, "context from before a lock")
+    card.command(0x162, struct.pack(">I", 0x80000000))
+    refused(card.command(0x161, saved), P1 | 0x1F, "context from before a lock, others made since")
+
+    # Forged with the keys that a careless card would use when it has none
+    flush(0x80000000)
+    card.storage(host.STORAGE_LOCK)
+    card.storage(host.STORAGE_UNLOCK, b"another passphrase")
+    body = saved[:16] + sized(bytes(32) + template() + bytes(32))
+    refused(card.command(0x161, body[:-32] + check.prf(bytes(64), body[:-32])), P1 | 0x1F, "forged context")
+    assert create()[0] == 0
+
+# ---- HMAC sessions
+key_name = check.name(create()[1][10:][:88])
+flush(0x80000001)
+
+
+def start_session(nonce=bytes(16), key=0x40000007, bind=0x40000007, salt=b"", kind=0, symmetric=0x10, name=0xB, tail=b""):
+    return card.command(0x176, struct.pack(">II", key, bind) + sized(nonce) + sized(salt) +
+                        struct.pack(">BHH", kind, symmetric, name) + tail)
+
+
+for arguments, code in (({"nonce": bytes(15)}, P1 | 0x15), ({"nonce": bytes(33)}, P1 | 0x15), ({"key": 0x80000000}, 0x18B),
+                        ({"bind": 0x80000000}, 0x28B), ({"salt": b"s"}, P2 | 0x04), ({"kind": 1}, P3 | 0x04),
+                        ({"kind": 3}, P3 | 0x04), ({"symmetric": 6}, P4 | 0x16), ({"name": 4}, 0x5C3),
+                        ({"tail": b"\0"}, 0x95)):
+    refused(start_session(**arguments), code, f"session with {arguments}")
+good = struct.pack(">IIH", 0x40000007, 0x40000007, 16) + bytes(16) + bytes.fromhex("000000" "0010" "000b")
+for n in range(len(good)):
+    assert card.command(0x176, good[:n])[0] in (0x19A, 0x1DA, 0x2DA, 0x3DA, 0x4DA, 0x5DA), "cut session"
+for size in (16, 20, 32):
+    rc, out = start_session(bytes(size))
+    assert rc == 0 and out[:6] == struct.pack(">IH", 0x02000000, size) and len(out) == 6 + size and any(out[6:])
+    assert flush(0x02000000) == (0, b"")
+refused(flush(0x02000000), 0x1CB, "session flushed twice")
+
+assert create(auth=b"secret")[1][:4] == b"\x80\0\0\1"
+session = host.Session(card)
+sign_parameters = sized(digest) + NULL + NULL_TICKET
+
+
+def session_sign(handle=0x80000001, password=b"secret", parameters=sign_parameters, sent=None, name=key_name,
+                 attributes=1, code=0x15D):
+    area = session.area(code, name, parameters, password, attributes)
+    return card.command(0x15D, struct.pack(">I", handle) + area + (parameters if sent is None else sent), tag=SESSION)
+
+
+for attributes in (1, 1, 1):
+    rc, out = session_sign()
+    assert rc == 0
+    p = check.Reader(session.opened(0x15D, out, b"secret"))
+    assert p.take(4) == ECDSA and check.verify(points[template()], digest, *(int.from_bytes(p.sized(), "big") for _ in "rs"))
+refused(session_sign(password=b"wrong"), 0x9A2, "wrong password")
+refused(session_sign(password=b""), 0x9A2, "no password")
+refused(session_sign(handle=0x80000000), 0x9A2, "password of another key")
+refused(session_sign(name=OWNER.to_bytes(4, "big")), 0x9A2, "other Name")
+refused(session_sign(code=0x131), 0x9A2, "other command")
+refused(session_sign(sent=sized(bytes(32)) + NULL + NULL_TICKET), 0x9A2, "changed digest")
+for attributes in (2, 4, 0x21, 0x41, 0x81):
+    refused(session_sign(attributes=attributes), 0x982, "session attributes")
+# None of those cost the session. The same command a second time does not work.
+area = session.area(0x15D, key_name, sign_parameters, b"secret")
+again = struct.pack(">I", 0x80000001) + area + sign_parameters
+rc, out = card.command(0x15D, again, tag=SESSION)
+session.opened(0x15D, out, b"secret")
+refused(card.command(0x15D, again, tag=SESSION), 0x9A2, "command sent again")
+for n in range(len(area) * 8):
+    bad = bytearray(area)
+    bad[n // 8] ^= 1 << n % 8
+    rc, out = card.command(0x15D, struct.pack(">I", 0x80000001) + bytes(bad) + sign_parameters, tag=SESSION)
+    assert rc and not out, "damaged authorization accepted"
+for handle in (0x02000001, 0x02000003, 0x02000004, 0x02FFFFFF):
+    for secret_part in (sized(bytes(32)), sized(b"secret")):  # nor may one of them pass as a password
+        bad = struct.pack(">IHB", handle, 0, 1) + secret_part
+        refused(sign(0x80000001, digest, session=struct.pack(">I", len(bad)) + bad), 0x918, "no such session")
+    refused(flush(handle), 0x1CB, "no such session")
+while True:  # an HMAC that ends with a zero, sent without it
+    area = session.area(0x15D, key_name, sign_parameters, b"secret")
+    if area[-1] == 0:
+        break
+bad = area[4:-34] + sized(area[-32:-1])
+refused(sign(0x80000001, digest, session=struct.pack(">I", len(bad)) + bad), 0x9A2, "short HMAC")
+# A loaded key has its Name at once
+saved = card.command(0x162, struct.pack(">I", 0x80000001))[1]
+flush(0x80000001)
+assert card.command(0x161, saved) == (0, b"\x80\0\0\1")
+rc, out = session_sign()
+assert rc == 0
+session.opened(0x15D, out, b"secret")
+two = struct.pack(">I", 2 * (len(area) - 4)) + area[4:] * 2
+refused(card.command(0x15D, struct.pack(">I", 0x80000001) + two + sign_parameters, tag=SESSION), 0x144, "two sessions")
+# An owner command: a key made with a session, which then ends
+outside, parameters = b"xyz", sized(sized(b"") * 2) + sized(template()) + sized(b"xyz") + bytes(4)
+area = session.area(0x131, check.OWNER, parameters, attributes=0)
+rc, out = card.command(0x131, check.OWNER + area + parameters, tag=SESSION)
+assert rc == 0 and out[:4] == b"\x80\0\0\2"
+inner = session.opened(0x131, out[4:], attributes=0)
+check.check_created(out[:4] + struct.pack(">I", len(inner)) + inner + bytes.fromhex("0000010000"),
+                    template(), outside, secret)
+refused(session_sign(), 0x918, "session has ended")
+flush(0x80000002)
+sessions = [host.Session(card) for _ in range(3)]
+assert [s.handle for s in sessions] == [0x02000000, 0x02000001, 0x02000002] and len({s.card_nonce for s in sessions}) == 3
+refused(start_session(), 0x903, "no room for a session")
+
+# ---- what the card says about itself
+
+
+def capability(what, first=0, count=127):
+    rc, out = card.command(0x17A, struct.pack(">III", what, first, count))
+    assert rc == 0 and out[0] in (0, 1) and out[1:5] == struct.pack(">I", what), hex(rc)
+    return out[0], struct.unpack(">I", out[5:9])[0], out[9:]
+
+
+def entries(what, form, first=0, count=127):
+    more, n, out = capability(what, first, count)
+    found = list(struct.iter_unpack(form, out))
+    assert len(found) == n <= count
+    return more, found
+
+
+assert entries(1, ">I", 0x02000000) == (0, [(0x02000000,), (0x02000001,), (0x02000002,)])
+assert entries(1, ">I", 0x80000000) == (0, [(0x80000000,), (0x80000001,)])
+assert entries(1, ">I", 0x80000001) == (0, [(0x80000001,)])
+assert entries(1, ">I", 0x80000000, 1) == (1, [(0x80000000,)]) and entries(1, ">I", 0x80000000, 0) == (1, [])
+assert entries(1, ">I", 0x40000000) == (0, [(0x40000001,), (0x40000007,), (0x40000009,)])
+for first in (0, 0x01000000, 0x03000000, 0x81000000):
+    assert entries(1, ">I", first) == (0, [])
+refused(card.command(0x17A, struct.pack(">III", 1, 0x90000000, 1)), P2 | 0x0B, "kind of handle")
+algorithms = [(0x0B, 4), (0x18, 0x101), (0x22, 0x404), (0x23, 9)]
+assert entries(0, ">HI") == (0, algorithms) and entries(0, ">HI", 0x18, 2) == (1, algorithms[1:3])
+assert entries(8, ">H") == (0, [(3,)]) and entries(8, ">H", 4) == (0, [])
+for what in (3, 4, 5, 7, 9):
+    assert capability(what, 0x40000000 if what == 9 else 0) == (0, 0, b"")
+refused(card.command(0x17A, struct.pack(">III", 5, 1, 1)), P2 | 0x04, "PCRs")
+refused(card.command(0x17A, struct.pack(">III", 9, 1, 1)), P2 | 0x04, "policies")
+for what in (10, 0x100, 0xFFFFFFFF):
+    refused(card.command(0x17A, struct.pack(">III", what, 0, 1)), P1 | 0x04, "capability")
+for n in range(12):
+    assert card.command(0x17A, bytes(n))[0] == 0x9A | 0x40 | (n // 4 + 1) << 8
+refused(card.command(0x17A, bytes(13)), 0x95, "too long")
+more, fixed = entries(6, ">II", 0)
+assert more == 0 and fixed[0] == (0x100, 0x322E3000) and all(p >> 8 == 1 for p, _ in fixed)
+assert fixed == sorted(set(fixed)) and entries(6, ">II", 0x100, 3) == (1, fixed[:3])
+fixed = dict(fixed)
+assert fixed[0x121] == 18 + 32 + 92 + 32 and fixed[0x11E] == host.BUFFER_SIZE
+more, variable = entries(6, ">II", 0x200)
+variable = dict(variable)
+assert more == 0 and all(p >> 8 == 2 for p in variable) and entries(6, ">II", 0x300) == (0, [])
+assert [variable[p] for p in (0x203, 0x204, 0x205, 0x206, 0x207)] == [3, 0, 3, 0, 1]
+more, listed = entries(2, ">I")
+listed = [c for c, in listed]
+codes = [c & 0x2000FFFF for c in listed]
+assert more == 0 and codes == sorted(codes) and len(codes) == fixed[0x129] == fixed[0x12A] + fixed[0x12B]
+# The list is true: these commands exist, and no others
+for code in (*range(0x11F, 0x1A0), *range(0x20000000, 0x20000010)):
+    rc = 0x143
+    for tag in (NO_SESSION, SESSION):
+        if code != 0x20000005:  # Lock works without parameters
+            result = card.command(code, tag=tag)[0]
+            rc = result if result not in (0x143, 0x145) else rc
+    assert (rc != 0x143) == (code in codes) or code == 0x20000005, hex(code)
+for first, count in ((0, 5), (0x145, 3), (0x17D, 1), (0x17E, 10), (0x20000003, 99)):
+    wanted = [c for c in codes if c >= first]
+    more, found = entries(2, ">I", first, count)
+    assert [c & 0x2000FFFF for c, in found] == wanted[:count] and more == (len(wanted) > count)
+card.storage(host.STORAGE_LOCK)
+assert entries(1, ">I", 0x02000000) == entries(1, ">I", 0x80000000) == (0, []), "left after a lock"
+card.storage(host.STORAGE_UNLOCK, b"another passphrase")
+same_keys()
+create()
 
 # ---- commands cut short, and with damaged bytes: never a crash, never a wrong key
 good_create = struct.pack(">I", OWNER) + password() + sized(sized(b"pw") + sized(b"")) + \
@@ -283,7 +536,7 @@ for first in (1, 0x7F, 0x80, 0xFF):  # short and negative-looking numbers, speci
         assert [int(line.split(":")[-1], 16) for line in parsed.splitlines()[1:]] == \
             [int.from_bytes(r, "big"), int.from_bytes(s, "big")]
 code, text = run()
-assert code is False and "RESULT PASS" in text and "20 signatures accepted" in text, text
+assert code is False and "RESULT PASS" in text and "20 signatures accepted" in text and "HMAC session" in text, text
 card.storage(host.STORAGE_LOCK)
 code, text = run()
 assert code is False and "signing not tested" in text

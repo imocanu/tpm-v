@@ -36,7 +36,7 @@ Early development. The next steps are in [PLANNING.md](PLANNING.md).
 | [Key storage](docs/storage.md) in flash, locked with a passphrase | Works on one K7-480T; the secret survives a power-off |
 | [Signing keys](docs/keys.md): ECDSA P-256, made from the stored secret | Works on one K7-480T; OpenSSL accepts the signatures |
 | Boot ROM and firmware | Self test and command loop only; no secure boot |
-| TPM 2.0 commands | Startup, SelfTest, GetRandom, Hash (SHA-256), CreatePrimary, ReadPublic, Sign, FlushContext |
+| [TPM 2.0 commands](docs/commands.md) | The 14 that `tpm2-tools` needs to make a key and sign; the tools do not reach the card yet |
 
 ## Design
 
