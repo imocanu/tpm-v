@@ -43,6 +43,8 @@ if {[file exists $board_dir/pcie_ep.tcl]} {
     foreach f {tpmv_pcie_tlp tpmv_host_cdc tpmv_pcie} { read_verilog -sv $root/rtl/$f.sv }
     lappend constraints $board_dir/pcie.xdc
 }
+# The flash that keeps the keys
+if {[file exists $board_dir/flash.xdc]} { lappend constraints $board_dir/flash.xdc $board_dir/flash_keys.xdc }
 # The place of the noise source, on boards where it has been measured
 if {[file exists $board_dir/noise.xdc]} { lappend constraints $board_dir/noise.xdc }
 read_xdc $constraints

@@ -14,7 +14,14 @@ module core_top #(
   input  logic       pcie_rx_p_i,
   input  logic       pcie_rx_n_i,
   output logic       pcie_tx_p_o,
-  output logic       pcie_tx_n_o
+  output logic       pcie_tx_n_o,
+
+  output logic [24:0] flash_addr_o,
+  inout  wire  [15:0] flash_dq,
+  output logic        flash_we_no,
+  output logic        flash_oe_no,
+  output logic        flash_ce_no,
+  output logic        flash_adv_no
 );
 
   // Never low: see board.xdc
@@ -28,6 +35,10 @@ module core_top #(
   logic [31:0] host_wdata, host_rdata;
   logic        pcie_up;
   logic [15:0] pcie_status;
+  logic        flash_start, flash_busy, flash_dq_oe;
+  logic [2:0]  flash_op;
+  logic [17:0] flash_addr;
+  logic [15:0] flash_wdata, flash_rdata, flash_dq_out;
 
   tpmv_clkgen #(.ClkInPeriodNs(20.0), .Divide(1), .Multiply(24.0)) u_clkgen (
     .clk_i (clk_50mhz_i), .clk_o (clk), .rst_no (rst_n)
@@ -40,8 +51,21 @@ module core_top #(
     .host_link_i (host_link), .host_req_i (host_req), .host_we_i (host_we),
     .host_addr_i (host_addr), .host_be_i (host_be), .host_wdata_i (host_wdata),
     .host_done_o (host_done), .host_rdata_o (host_rdata),
+    .flash_present_i (1'b1), .flash_start_o (flash_start), .flash_op_o (flash_op),
+    .flash_addr_o (flash_addr), .flash_wdata_o (flash_wdata), .flash_busy_i (flash_busy),
+    .flash_rdata_i (flash_rdata),
     .alert_o (alert)
   );
+
+  // Keys are kept in the configuration flash, far from the FPGA design in it
+  tpmv_flash_bpi u_flash (
+    .clk_i (clk), .rst_ni (rst_n),
+    .start_i (flash_start), .op_i (flash_op), .addr_i (flash_addr), .wdata_i (flash_wdata),
+    .busy_o (flash_busy), .rdata_o (flash_rdata),
+    .flash_addr_o, .flash_dq_o (flash_dq_out), .flash_dq_oe_o (flash_dq_oe), .flash_dq_i (flash_dq),
+    .flash_we_no, .flash_oe_no, .flash_ce_no, .flash_adv_no
+  );
+  assign flash_dq = flash_dq_oe ? flash_dq_out : 'z;
 
   tpmv_pcie u_pcie (
     .refclk_p_i (pcie_refclk_p_i), .refclk_n_i (pcie_refclk_n_i), .perst_ni (pcie_perst_ni),

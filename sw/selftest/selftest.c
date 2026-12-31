@@ -16,6 +16,7 @@
 #include "uart_regs.h"
 #include "otbn_add.h"
 #include "host.h"
+#include "storage.h"
 
 #define UART 0x40000000u
 #define GPIO 0x40040000u
@@ -98,6 +99,51 @@ void sha256(const uint8_t *data, uint32_t length, uint32_t digest[8]) {
   REG(HMAC, HMAC_INTR_STATE) = 1;
 }
 
+// HMAC with a 64-byte key; shorter keys are padded with zeros, as the standard says.
+// The block takes key, message and digest words most significant byte first.
+static void hmac_key(const uint8_t key[64]) {
+  REG(HMAC, HMAC_CFG) = BIT(HMAC_CFG_SHA_EN) | BIT(HMAC_CFG_HMAC_EN) | BIT(HMAC_CFG_ENDIAN_SWAP) |
+                        HMAC_CFG_DIGEST_SIZE_VALUE_SHA2_256 << HMAC_CFG_DIGEST_SIZE_OFFSET |
+                        HMAC_CFG_KEY_LENGTH_VALUE_KEY_512 << HMAC_CFG_KEY_LENGTH_OFFSET;
+  for (uint32_t i = 0; i < 16; i++, key += 4) {
+    (&REG(HMAC, HMAC_KEY_0))[i] =
+        (uint32_t)key[0] << 24 | (uint32_t)key[1] << 16 | (uint32_t)key[2] << 8 | key[3];
+  }
+}
+
+static void hmac_finish(uint32_t digest[8]) {
+  REG(HMAC, HMAC_CMD) = BIT(HMAC_CMD_HASH_PROCESS);
+  WAIT(HMAC, HMAC_INTR_STATE, 1, 1, 1);
+  for (uint32_t i = 0; i < 8; i++) digest[i] = (&REG(HMAC, HMAC_DIGEST_0))[i];
+  REG(HMAC, HMAC_INTR_STATE) = 1;
+}
+
+static void hmac_wipe(void) { REG(HMAC, HMAC_WIPE_SECRET) = 0; }
+
+void hmac_sha256(const uint8_t key[64], const uint8_t *data, uint32_t length, uint32_t digest[8]) {
+  hmac_key(key);
+  REG(HMAC, HMAC_CMD) = BIT(HMAC_CMD_HASH_START);
+  while (length--) *(volatile uint8_t *)(HMAC + HMAC_MSG_FIFO_REG_OFFSET) = *data++;
+  hmac_finish(digest);
+  hmac_wipe();
+}
+
+// PBKDF2 (RFC 8018) with HMAC-SHA-256 and one block of output. Its many rounds are
+// there to slow down guessing.
+void stretch(const uint8_t passphrase[64], const uint32_t salt[8], uint32_t out[8]) {
+  uint32_t u[8];
+  hmac_key(passphrase);
+  for (uint32_t n = 0; n < STRETCH_ROUNDS; n++) {
+    REG(HMAC, HMAC_CMD) = BIT(HMAC_CMD_HASH_START);
+    for (uint32_t i = 0; i < 8; i++) REG(HMAC, HMAC_MSG_FIFO) = n ? u[i] : salt[i];
+    if (n == 0) REG(HMAC, HMAC_MSG_FIFO) = 1;  // block number
+    hmac_finish(u);
+    for (uint32_t i = 0; i < 8; i++) out[i] = n ? out[i] ^ u[i] : u[i];
+  }
+  hmac_wipe();
+  wipe(u, sizeof u);
+}
+
 static void test_hmac(void) {
   static const uint32_t want[8] = {0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223,
                                    0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad};
@@ -105,6 +151,12 @@ static void test_hmac(void) {
   uint32_t digest[8];
   sha256((const uint8_t *)"abc", 3, digest);
   for (uint32_t i = 0; i < 8; i++) check(digest[i] == want[i], 2 + i);
+  // HMAC-SHA-256, RFC 4231 test case 2
+  static const uint32_t mac[8] = {0x5bdcc146, 0xbf60754e, 0x6a042426, 0x089575c7,
+                                  0x5a003f08, 0x9d273983, 0x9dec58b9, 0x64ec3843};
+  static const uint8_t key[64] = "Jefe";
+  hmac_sha256(key, (const uint8_t *)"what do ya want for nothing?", 28, digest);
+  for (uint32_t i = 0; i < 8; i++) check(digest[i] == mac[i], 10 + i);
 }
 
 // ---- 3: random numbers, from the noise source to firmware
@@ -285,6 +337,8 @@ int main(void) {
   send("PASS\r\n");
   begin(7);
   check(!(REG(GPIO, GPIO_DATA_IN) >> 31), 1);  // no block raised an alert
+
+  storage_start();
 
   // Serve the host. GPIO input 0 asks for a test alert; only the testbench drives it.
   for (uint32_t n = 0;; n++) {

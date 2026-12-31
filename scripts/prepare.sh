@@ -63,15 +63,19 @@ data = open(sys.argv[1], "rb").read()
 words = struct.unpack(f"<{len(data) // 4}I", data)
 print("static const uint32_t otbn_add[] = {%s};" % ", ".join(f"0x{w:08x}" for w in words))
 EOF
-"${riscv}gcc" -march=rv32imc_zicsr -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -nostdlib -Wl,--build-id=none \
-  -T "$src/link.ld" -I. -I"$src" -o selftest.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" -lgcc
-"${riscv}objcopy" -O binary selftest.elf selftest.bin
-python3 - selftest.bin > selftest.vmem <<'EOF'
+# Two images: the real one, and one for simulation with fewer passphrase rounds
+for image in selftest:100000 selftest_sim:3; do
+name=${image%:*}
+"${riscv}gcc" -DSTRETCH_ROUNDS="${image#*:}u" -march=rv32imc_zicsr -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -Wl,--build-id=none \
+  -T "$src/link.ld" -I. -I"$src" -o $name.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" "$src/storage.c" "$src/flash.c" "$src/mem.c" -lgcc
+"${riscv}objcopy" -O binary $name.elf $name.bin
+python3 - $name.bin > $name.vmem <<'EOF'
 import sys
 data = open(sys.argv[1], "rb").read().ljust(32 * 1024, b"\0")
 assert len(data) == 32 * 1024, "the self test does not fit in the boot ROM"
 for i in range(0, len(data), 4):
     print(f"{int.from_bytes(data[i:i + 4], 'little'):08x}")
 EOF
-"${riscv}size" selftest.elf
+"${riscv}size" $name.elf
+done
 echo "prepared in $work"

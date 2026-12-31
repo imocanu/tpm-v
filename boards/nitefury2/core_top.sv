@@ -23,6 +23,8 @@ module core_top #(
     .gpio_i ('0), .gpio_o (gpio),
     .host_link_i (1'b0), .host_req_i (1'b0), .host_we_i (1'b0), .host_addr_i ('0),
     .host_be_i ('0), .host_wdata_i ('0), .host_done_o (), .host_rdata_o (),
+    .flash_present_i (1'b0), .flash_start_o (), .flash_op_o (), .flash_addr_o (),
+    .flash_wdata_o (), .flash_busy_i (1'b0), .flash_rdata_i ('0),
     .alert_o (alert)
   );
 
