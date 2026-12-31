@@ -6,7 +6,7 @@ module tb_host #(
   parameter bit SecureIbex = 1'b0,
   parameter bit OtbnFpgaRf = 1'b1,
   parameter int Storage    = 0  // test the key storage instead: 1 commands, 2 interruptions,
-                               // 3 a signing key made from it
+                               // 3 a signing key made from it, 4 the same key damaged
 );
 
   logic clk = 1'b0, rst_n = 1'b0, pclk = 1'b0, prst = 1'b1;
@@ -324,6 +324,40 @@ module tb_host #(
     return s;
   endfunction
 
+  // Flip one bit of the private key in the core's RAM, as a fault would. The card must
+  // notice that the signature is wrong, keep it and stop.
+  task automatic damaged_key_test(string sign_abc);
+    logic [31:0] w [$];
+    logic [31:0] address;
+    int file, at;
+    file = $fopen("slot.txt", "r");
+    check(file != 0 && $fscanf(file, "%h", address) == 1, "address of the key");
+    at = int'((address - 32'h1000_0000) >> 2);
+    `define RAM dut.u_ram.u_mem.gen_xilinx.u_impl_xilinx.gen_generic.u_ram_1p.mem
+    check(`RAM[at] == 1 && `RAM[at + 1] == 32'h18, "key not where it should be"); // used, ECDSA
+    `RAM[at + 10][5] = ~`RAM[at + 10][5]; // after these two and the password
+    write(CtrlReq, {32'h1});
+    load(hex(sign_abc));
+    write(Start, {32'h1});
+    wait (gpio[1] || dut.u_mailbox.state_q == 2'd3);
+    check(gpio[1] && gpio[15:8] == 8 && gpio[31:16] == 7, "wrong signature not noticed");
+    $display("[%0t] stopped by a wrong signature", $time);
+    #20us;
+    expect_reg(CtrlSts, 32'h1, "device failed");
+    expect_reg(Start, 32'h1, "no answer");
+    for (int i = 0; i < 128; i += 4) begin
+      read(12'(Buf + i), 1, w);
+      check(w[0] == 32'hFFFF_FFFF, "buffer must stay closed");
+    end
+    host_reset();
+    write(LocCtrl, {32'h1});
+    write(CtrlReq, {32'h1});
+    write(Start, {32'h1});
+    expect_reg(CtrlSts, 32'h1, "still failed after a host reset");
+    expect_reg(Buf, 32'hFFFF_FFFF, "buffer still closed after a host reset");
+    check(!alert, "alert raised");
+  endtask
+
   // Make a key, sign with it. sim/check_record.py checks the numbers.
   task automatic key_test();
     bytes_t r;
@@ -342,6 +376,10 @@ module tb_host #(
     $display("CREATED %s", text(r));
     key1 = dut.u_otbn.u_otbn_scramble_ctrl.dmem_key_q;
     check(key0 != key1 && key1 != 0 && key1[63:0] != key1[127:64], "OTBN's memory key not replaced");
+    if (Storage == 4) begin
+      damaged_key_test(sign_abc);
+      return;
+    end
     raw(sign_abc, r);
     check(r.size() == 91 && r[1] == 2 && r[9] == 0, "Sign");
     $display("[%0t] Sign", $time);
@@ -398,7 +436,7 @@ module tb_host #(
       interrupt_test(pa, m1);
       return;
     end
-    if (Storage == 3) begin
+    if (Storage >= 3) begin
       key_test();
       return;
     end

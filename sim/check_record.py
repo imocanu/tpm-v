@@ -20,6 +20,8 @@ print("record opened and MAC repeated by Python")
 if "CREATED" in log:  # a signing key was made from the secret and used
     template = bytes.fromhex("0023000b00040472000000100018000b0003001000000000")
     _, point, _ = check_created(log["CREATED"][10:], template, secret=secret)
+    print("key made again by Python")
+if "SIGNED" in log:  # not when the test damages the key
     check_public(log["PUBLIC"][10:], template, point)
     assert verify(point, hashlib.sha256(b"abc").digest(), *signature(log["SIGNED"][10:])), "signature"
-    print("key made again and signature verified by Python")
+    print("signature verified by Python")

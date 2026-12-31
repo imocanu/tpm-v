@@ -113,6 +113,8 @@ class Card:
     def wait(self, offset, mask, value, what, seconds=2):
         end = time.monotonic() + seconds
         while self.read(offset) & mask != value:
+            if self.read(CTRL_STS) in (1, 3):  # all ones: the card is gone
+                raise OSError("the card found a fault in itself and has stopped; load its design again")
             if time.monotonic() > end:
                 raise TimeoutError(what)
 
