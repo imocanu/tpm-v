@@ -228,8 +228,16 @@ uint32_t storage_erase(void) {
 }
 
 void storage_lock(void) {
+  keys_forget();
   wipe(secret, sizeof secret);
   if (storage.state == kStorageUnlocked) storage.state = kStorageLocked;
+}
+
+uint32_t storage_derive(const char *label, uint32_t out[8]) {
+  if (storage.state == kStorageLocked) return kLocked;
+  if (storage.state != kStorageUnlocked) return absent();
+  derive(secret, label, out);
+  return kOk;
 }
 
 // HMAC-SHA-256 with a key that only this card has

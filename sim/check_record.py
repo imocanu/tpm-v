@@ -1,35 +1,25 @@
-"""Open a stored record with Python's own cryptography and repeat the card's MAC."""
+"""Open a stored record with Python's own cryptography and repeat what the card did."""
 import hashlib
-import hmac
 import struct
 import sys
 
+from tpm_check import check_created, check_public, open_record, prf, signature, swap, verify
+
 PASSPHRASE, ROUNDS = b"correct horse1", 3  # as in tb_host.sv and scripts/prepare.sh
-log = dict(line.split() for line in open(sys.argv[1]) if line.startswith(("RECORD ", "MAC ")))
-half = struct.unpack(">68H", bytes.fromhex(log["RECORD"]))
-words = [half[i] | half[i + 1] << 16 for i in range(0, 68, 2)]
+names = ("RECORD", "MAC", "CREATED", "SIGNED", "PUBLIC")
+log = {w[0]: bytes.fromhex(w[1]) for w in map(str.split, open(sys.argv[1])) if len(w) == 2 and w[0] in names}
 
 
-def prf(key, data):
-    return hmac.new(key, data, hashlib.sha256).digest()
+def stretch(salt):
+    return hashlib.pbkdf2_hmac("sha256", PASSPHRASE, struct.pack(">8I", *salt), ROUNDS)
 
 
-def memory(w):  # as it lies in the card's memory
-    return struct.pack(f"<{len(w)}I", *w)
-
-
-def swap(b):  # digests are words there, first word first
-    return memory(struct.unpack(">8I", b))
-
-
-magic, sequence = words[:2]
-salt, sealed, tag, digest = (words[i:i + 8] for i in (2, 10, 18, 26))
-assert (magic, sequence) == (0x54504D31, 1), "header"
-assert swap(hashlib.sha256(memory(words[:26])).digest()) == memory(digest), "digest"
-key = swap(hashlib.pbkdf2_hmac("sha256", PASSPHRASE, struct.pack(">8I", *salt), ROUNDS))
-assert swap(prf(swap(prf(key, b"tpm-v storage tag")), memory(words[:18]))) == memory(tag), "tag"
-stream = swap(prf(key, b"tpm-v storage encrypt"))
-secret = bytes(a ^ b for a, b in zip(memory(sealed), stream))
-mac = prf(swap(prf(secret, b"tpm-v host mac")), b"abc")
-assert mac.hex() == log["MAC"], "MAC"
+secret = open_record(log["RECORD"], stretch)
+assert prf(swap(prf(secret, b"tpm-v host mac")), b"abc") == log["MAC"], "MAC"
 print("record opened and MAC repeated by Python")
+if "CREATED" in log:  # a signing key was made from the secret and used
+    template = bytes.fromhex("0023000b00040472000000100018000b0003001000000000")
+    _, point, _ = check_created(log["CREATED"][10:], template, secret=secret)
+    check_public(log["PUBLIC"][10:], template, point)
+    assert verify(point, hashlib.sha256(b"abc").digest(), *signature(log["SIGNED"][10:])), "signature"
+    print("key made again and signature verified by Python")

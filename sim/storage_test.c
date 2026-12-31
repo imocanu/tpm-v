@@ -67,6 +67,8 @@ void hmac_sha256(const uint8_t k[64], const uint8_t *p, uint32_t n, uint32_t d[8
 void stretch(const uint8_t p[64], const uint32_t salt[8], uint32_t out[8]) { hmac_sha256(p, (const uint8_t *)salt, 32, out); }
 void random_words(uint32_t r[8]) { for (int i = 0; i < 8; i++) r[i] = (uint32_t)rand() << 16 ^ (uint32_t)rand(); }
 
+void keys_forget(void) {}
+
 // ---- tests
 static const uint8_t A[64] = "correct horse", B[64] = "battery staple", C[64] = "something else";
 static uint32_t mac[8], again[8];

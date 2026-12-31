@@ -5,7 +5,8 @@ module tb_host #(
   parameter bit AesMasked  = 1'b1,
   parameter bit SecureIbex = 1'b0,
   parameter bit OtbnFpgaRf = 1'b1,
-  parameter int Storage    = 0  // test the key storage instead: 1 commands, 2 interruptions
+  parameter int Storage    = 0  // test the key storage instead: 1 commands, 2 interruptions,
+                               // 3 a signing key made from it
 );
 
   logic clk = 1'b0, rst_n = 1'b0, pclk = 1'b0, prst = 1'b1;
@@ -213,16 +214,20 @@ module tb_host #(
   task automatic finish_command(output bytes_t r);
     logic [31:0] w [$];
     int n = 0, size;
-    do begin read(Start, 1, w); n++; end while (w[0][0] && n < 20000);
+    do begin read(Start, 1, w); n++; end while (w[0][0] && n < 400000);
     check(!w[0][0], "command did not finish");
     r = {};
-    for (int at = 0; at < 64; at += 16) begin
+    size = 64;
+    for (int at = 0; at < size; at += 16) begin
       read(12'(Buf + at), 4, w);
       foreach (w[i]) for (int b = 0; b < 4; b++) r.push_back(w[i][8*b +: 8]);
+      if (at == 0) begin
+        size = 0;
+        for (int i = 2; i < 6; i++) size = size * 256 + int'(r[i]);
+        if (size > 512) size = 512;
+      end
     end
-    size = 0;
-    for (int i = 2; i < 6; i++) size = size * 256 + int'(r[i]);
-    check(size >= 10 && size <= 64, "answer size");
+    check(size >= 10 && size <= 512, "answer size");
     while (r.size() > size) void'(r.pop_back());
   endtask
 
@@ -310,6 +315,48 @@ module tb_host #(
     check(!alert, "alert raised");
   endtask
 
+  // Authorization with an empty password
+  localparam string NoPassword = "00000009400000090000010000";
+
+  function automatic string text(bytes_t r);
+    string s = "";
+    foreach (r[i]) s = {s, $sformatf("%h", r[i])};
+    return s;
+  endfunction
+
+  // Make a key, sign with it. sim/check_record.py checks the numbers.
+  task automatic key_test();
+    bytes_t r;
+    logic [127:0] key0, key1;
+    string public_area = "0023000b00040472000000100018000b0003001000000000";
+    string sign_abc = {"8002000000470000015d80000000", NoPassword,
+                       "0020ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                       "0010", "8024400000070000"};
+    command(sign_abc, {Refused, "00000910"}, "Sign without a key refused");
+    command("80020000000e0000013140000001", {Refused, "00000144"}, "CreatePrimary with a cut authorization refused");
+    command("80010000000e0000013140000001", {Refused, "00000125"}, "CreatePrimary without authorization refused");
+    key0 = dut.u_otbn.u_otbn_scramble_ctrl.dmem_key_q;
+    raw({"8002000000410000013140000001", NoPassword, "000400000000", "0018", public_area, "0000", "00000000"}, r);
+    check(r.size() > 14 && r[1] == 2 && r[9] == 0 && r[10] == 8'h80, "CreatePrimary");
+    $display("[%0t] CreatePrimary", $time);
+    $display("CREATED %s", text(r));
+    key1 = dut.u_otbn.u_otbn_scramble_ctrl.dmem_key_q;
+    check(key0 != key1 && key1 != 0 && key1[63:0] != key1[127:64], "OTBN's memory key not replaced");
+    raw(sign_abc, r);
+    check(r.size() == 91 && r[1] == 2 && r[9] == 0, "Sign");
+    $display("[%0t] Sign", $time);
+    $display("SIGNED %s", text(r));
+    check(key1 != dut.u_otbn.u_otbn_scramble_ctrl.dmem_key_q, "OTBN's memory key not replaced again");
+    raw("80010000000e0000017380000000", r);
+    check(r.size() > 100 && r[9] == 0, "ReadPublic");
+    $display("PUBLIC %s", text(r));
+    host_reset();
+    write(LocCtrl, {32'h1});
+    command("80010000000e0000017380000000", {Refused, "00000910"}, "key gone after a host reset");
+    command(sign_abc, {Refused, "00000910"}, "no signature after a host reset");
+    check(!alert, "alert raised");
+  endtask
+
   task automatic storage_test();
     bytes_t m1, m2;
     logic [31:0] w [$];
@@ -349,6 +396,10 @@ module tb_host #(
 
     if (Storage == 2) begin
       interrupt_test(pa, m1);
+      return;
+    end
+    if (Storage == 3) begin
+      key_test();
       return;
     end
 
@@ -494,7 +545,8 @@ module tb_host #(
     end
     command("80010000000c0000017b0000", {"80010000000c00000000", "0000"}, "GetRandom of nothing");
     command("80010000000b0000017b00", {Refused, "000001da"}, "GetRandom too short");
-    command("80020000000c0000017b0010", "00c40000000a0000001e", "wrong tag");
+    command("80030000000c0000017b0010", "00c40000000a0000001e", "wrong tag");
+    command("80020000000c0000017b0010", {Refused, "00000145"}, "authorization where none belongs refused");
     command("800100000009", {Refused, "00000142"}, "size too small");
 
     // While a command runs the host can neither read nor change the buffer
@@ -559,7 +611,7 @@ module tb_host #(
   end
 
   initial begin
-    #60ms;
+    #200ms;
     $display("RESULT FAIL: timeout");
     $finish;
   end
