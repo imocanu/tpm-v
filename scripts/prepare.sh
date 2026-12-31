@@ -90,7 +90,7 @@ EOF
 for image in selftest:100000:1 selftest_full:3:1 selftest_sim:3:0; do
 IFS=: read -r name rounds p256 <<< "$image"
 "${riscv}gcc" -DSTRETCH_ROUNDS="${rounds}u" -DP256_TEST=$p256 -march=rv32imc_zicsr -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -Wl,--build-id=none \
-  -T "$src/link.ld" -I. -I"$src" -o $name.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" "$src/keys.c" "$src/p256.c" "$src/storage.c" "$src/flash.c" "$src/mem.c" -lgcc
+  -T "$src/link.ld" -I. -I"$src" -o $name.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" "$src/keys.c" "$src/session.c" "$src/capability.c" "$src/p256.c" "$src/storage.c" "$src/flash.c" "$src/mem.c" -lgcc
 "${riscv}objcopy" -O binary $name.elf $name.bin
 python3 - $name.bin > $name.vmem <<'EOF'
 import sys

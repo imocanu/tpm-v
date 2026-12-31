@@ -6,7 +6,7 @@ module tb_host #(
   parameter bit SecureIbex = 1'b0,
   parameter bit OtbnFpgaRf = 1'b1,
   parameter int Storage    = 0  // test the key storage instead: 1 commands, 2 interruptions,
-                               // 3 a signing key made from it, 4 the same key damaged
+                               // 3 a signing key made from it, 4 the same key damaged, 5 a key saved and loaded again
 );
 
   logic clk = 1'b0, rst_n = 1'b0, pclk = 1'b0, prst = 1'b1;
@@ -358,6 +358,27 @@ module tb_host #(
     check(!alert, "alert raised");
   endtask
 
+  // Save the key as tpm2-tools does, forget it and load it again
+  task automatic saved_key_test();
+    bytes_t first, second, r;
+    string saved, last;
+    raw("80010000000e0000017380000000", first);
+    raw("80010000000e0000016280000000", r);
+    check(r.size() == 10 + 18 + 32 + 24 + 32 && r[9] == 0, "ContextSave");
+    saved = text(r);
+    saved = saved.substr(20, saved.len() - 1);
+    last = saved.substr(saved.len() - 1, saved.len() - 1) == "0" ? "1" : "0";
+    command("80010000000e0000016580000000", {Refused, "00000000"}, "FlushContext");
+    command({"80010000007400000161", saved.substr(0, saved.len() - 2), last}, {Refused, "000001df"}, "damaged context refused");
+    command({"80010000007400000161", saved}, {"80010000000e00000000", "80000000"}, "ContextLoad");
+    raw("80010000000e0000017380000000", second);
+    check(first.size() > 100 && first == second, "the loaded key is the same");
+    host_reset();
+    write(LocCtrl, {32'h1});
+    command({"80010000007400000161", saved}, {Refused, "000001df"}, "context refused after a host reset");
+    check(!alert, "alert raised");
+  endtask
+
   // Make a key, sign with it. sim/check_record.py checks the numbers.
   task automatic key_test();
     bytes_t r;
@@ -378,6 +399,10 @@ module tb_host #(
     check(key0 != key1 && key1 != 0 && key1[63:0] != key1[127:64], "OTBN's memory key not replaced");
     if (Storage == 4) begin
       damaged_key_test(sign_abc);
+      return;
+    end
+    if (Storage == 5) begin
+      saved_key_test();
       return;
     end
     raw(sign_abc, r);
@@ -581,6 +606,16 @@ module tb_host #(
       end
       check(ok, "GetRandom: two answers differ in every word");
     end
+    // What programs ask first
+    command("8001000000160000017a00000001400000000000007f",
+            {"80010000001f00000000", "00", "00000001", "00000003", "400000014000000740000009"}, "GetCapability: handles");
+    command("8001000000160000017a000000060000012900000001",
+            {"80010000001b00000000", "01", "00000006", "00000001", "0000012900000015"}, "GetCapability: one property");
+    raw({"80010000002b00000176", "4000000740000007", "0010", {16{"a5"}}, "0000", "00", "0010", "000b"}, r);
+    check(r.size() == 32 && r[9] == 0 && r[10] == 8'h02 && r[15] == 16, "StartAuthSession");
+    command("80010000000e0000016502000000", {Refused, "00000000"}, "FlushContext of a session");
+    command("80010000000a0000017c", {"80010000001000000000", "000000000000"}, "GetTestResult");
+    command("80010000000c000001450000", {Refused, "00000000"}, "Shutdown");
     command("80010000000c0000017b0000", {"80010000000c00000000", "0000"}, "GetRandom of nothing");
     command("80010000000b0000017b00", {Refused, "000001da"}, "GetRandom too short");
     command("80030000000c0000017b0010", "00c40000000a0000001e", "wrong tag");

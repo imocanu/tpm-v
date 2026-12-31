@@ -26,19 +26,19 @@ passphrase. After `erase` the key is lost for good.
 |---|---|
 | TPM2_CreatePrimary | owner hierarchy, only the kind of key below, no PCRs |
 | TPM2_ReadPublic | |
-| TPM2_Sign | a SHA-256 digest; no hash ticket |
+| TPM2_Sign | a SHA-256 digest; a hash ticket is not needed, but must be right |
 | TPM2_FlushContext | |
 
 - **Key:** ECC, P-256, name algorithm SHA-256, scheme ECDSA with SHA-256 or null.
   The attributes must be fixedTPM, fixedParent, sensitiveDataOrigin, userWithAuth,
   noDA and sign, and no others.
-- **Authorization:** one password session (`TPM_RS_PW`). The owner has no password. A
-  key can get one of up to 32 bytes when it is made. HMAC and policy sessions do not
-  exist yet. Nothing counts wrong passwords, which is why noDA must be set.
+- **Authorization:** a password or an [HMAC session](commands.md#sessions). The owner
+  has no password. A key can get one of up to 32 bytes when it is made. Nothing counts
+  wrong passwords, which is why noDA must be set.
 - **Room** for three keys. All of them are forgotten when the storage locks: by
   command, when the host restarts, or when the card loses its design.
 
-Linux's TPM driver and tpm2-tools do not work with the card yet ([planning](../PLANNING.md)).
+The [other commands](commands.md) of the card, and what works with tpm2-tools.
 
 ## How a key is made
 
@@ -102,9 +102,8 @@ scripts/simulate.sh --full                # self test with the P-256 example
 ## Results
 
 Built for the K7-480T on 2026-12-31 with Vivado 2026.1: 96,845 LUTs (32%), 63.5 block
-RAMs (7%), timing met with 0.9 ns to spare. The firmware takes 17.9 of the 32 KB of boot
-ROM. In simulation at 24 MHz, making a key takes 26 ms, and a signature 44 ms with its
-check. The self test takes 61 ms longer than without P-256.
+RAMs (7%), timing met with 0.9 ns to spare. In simulation at 24 MHz, making a key takes
+26 ms, and a signature 44 ms with its check. The self test takes 61 ms longer than without P-256.
 
 On a K7-480T card, the same day (37.2 C, core at 0.95 V):
 

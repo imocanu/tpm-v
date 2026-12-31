@@ -9,7 +9,8 @@
 #                 flip-flop registers, because its assertions need them
 #   NAME=VALUE    core parameters, such as AesMasked=0; with --host, Storage=1 tests
 #                 the key storage, Storage=2 what happens when it is interrupted,
-#                 Storage=3 a signing key, and Storage=4 a damaged one (minutes)
+#                 Storage=3 a signing key, Storage=4 a damaged one, and
+#                 Storage=5 one that is saved and loaded again (minutes)
 #
 # Needs scripts/prepare.sh first, and the Vivado programs on the PATH.
 set -euo pipefail

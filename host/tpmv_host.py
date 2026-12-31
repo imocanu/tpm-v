@@ -30,6 +30,7 @@ import base64
 import ctypes
 import getpass
 import hashlib
+import hmac
 import mmap
 import os
 import secrets
@@ -48,8 +49,10 @@ CRB_ID = 0x00025811
 
 STARTUP, SELF_TEST, HASH, GET_RANDOM = 0x144, 0x143, 0x17D, 0x17B
 CREATE_PRIMARY, SIGN, FLUSH_CONTEXT = 0x131, 0x15D, 0x165
+START_SESSION, CONTEXT_SAVE, CONTEXT_LOAD, READ_PUBLIC = 0x176, 0x162, 0x161, 0x173
+GET_CAPABILITY = 0x17A
 RC_INITIALIZE, RC_COMMAND_CODE = 0x100, 0x143
-RH_OWNER = 0x40000001
+RH_OWNER, RH_NULL = 0x40000001, 0x40000007
 # Authorization with an empty password
 NO_PASSWORD = struct.pack(">IIHBH", 9, 0x40000009, 0, 1, 0)
 # A signing key: ECC, SHA-256, stays in the card, ECDSA with SHA-256 on P-256
@@ -200,6 +203,38 @@ class Card:
         return out[2:34]
 
 
+class Session:
+    """An HMAC session: proves that we know a password without sending it"""
+
+    def __init__(self, card):
+        self.card, self.mine = card, os.urandom(32)
+        rc, out = card.command(START_SESSION, struct.pack(">IIH", RH_NULL, RH_NULL, 32) + self.mine +
+                               bytes.fromhex("0000" "00" "0010" "000b"))
+        if rc:
+            raise OSError(f"StartAuthSession failed: {rc:#x}")
+        self.handle, self.card_nonce = struct.unpack(">I", out[:4])[0], out[6:]
+
+    def area(self, code, name, parameters, password=b"", attributes=1):
+        """Authorization area for a command on the object with this Name"""
+        self.mine = os.urandom(32)
+        digest = hashlib.sha256(struct.pack(">I", code) + name + parameters).digest()
+        proof = hmac.digest(password, digest + self.mine + self.card_nonce + bytes([attributes]), "sha256")
+        area = (struct.pack(">IH", self.handle, 32) + self.mine + bytes([attributes]) + b"\0\x20" + proof)
+        return struct.pack(">I", len(area)) + area
+
+    def opened(self, code, out, password=b"", attributes=1):
+        """Check the card's own proof. Returns the parameters of the answer."""
+        size = struct.unpack(">I", out[:4])[0]
+        inner, rest = out[4:4 + size], out[4 + size:]
+        nonce = rest[2:34]
+        digest = hashlib.sha256(struct.pack(">II", 0, code) + inner).digest()
+        proof = hmac.digest(password, digest + nonce + self.mine + bytes([attributes]), "sha256")
+        if rest != b"\0\x20" + nonce + bytes([attributes]) + b"\0\x20" + proof or nonce == self.card_nonce:
+            raise OSError("the card's answer was changed on its way")
+        self.card_nonce = nonce
+        return inner
+
+
 def pem(point):
     head = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
     text = base64.b64encode(head + point).decode()
@@ -239,6 +274,27 @@ def test_keys(card, check, count=20):
     second, again = card.make_key()
     card.flush(second)
     check(point == again, f"signing key made twice, the same, {ms:.0f} ms")
+    # As tpm2-tools do it: save the key, load it again, prove the password with an HMAC
+    saved = card.command(CONTEXT_SAVE, struct.pack(">I", first))
+    card.flush(first)
+    rc, loaded = card.command(CONTEXT_LOAD, saved[1])
+    ok = saved[0] == rc == 0
+    if ok:
+        first = struct.unpack(">I", loaded)[0]
+        public = card.command(READ_PUBLIC, loaded)[1]
+        data = os.urandom(100)
+        parameters = b"\0\x20" + hashlib.sha256(data).digest() + bytes.fromhex("0010" "8024400000070000")
+        name = public[2 + public[1] + 2:][:34]
+        session = Session(card)
+        rc, out = card.command(SIGN, struct.pack(">I", first) + session.area(SIGN, name, parameters, attributes=0) +
+                               parameters, tag=0x8002)
+        ok = rc == 0
+        if ok:
+            out = session.opened(SIGN, out, attributes=0)
+            ok = openssl_accepts(point, der(out[6:38], out[40:72]), data)
+    check(ok, "key saved and loaded again, signature with an HMAC session")
+    if not ok:
+        return
     ok, spent, seen = True, 0, set()
     for i in range(count):
         data = os.urandom(i * 50)
@@ -274,6 +330,10 @@ def test(card):
     ms = (time.monotonic() - start) / count * 1000
     check(ok, f"{count} random messages, {ms:.2f} ms each")
     check(card.command(0x17F, b"")[0] == RC_COMMAND_CODE, "unknown command refused")
+    rc, out = card.command(GET_CAPABILITY, struct.pack(">III", 2, 0, 100))
+    codes = [c & 0x2000FFFF for c in struct.unpack(f">{len(out[9:]) // 4}I", out[9:])]
+    check(rc == 0 and out[8] == len(codes) and {STARTUP, SIGN, GET_CAPABILITY, STORAGE_MAC} <= set(codes),
+          f"the card lists {len(codes)} commands")
     count, start = 300, time.monotonic()
     data = b"".join(card.random(32) for _ in range(count))
     ms = (time.monotonic() - start) / count * 1000
