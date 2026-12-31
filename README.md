@@ -24,7 +24,7 @@ secrets**.
 
 ## Status
 
-Early development.
+Early development. The next steps are in [PLANNING.md](PLANNING.md).
 
 | Step | State |
 |---|---|
@@ -33,9 +33,10 @@ Early development.
 | [Shared core](docs/core.md): CPU and crypto blocks | Self test passes on the K7-480T; fits both boards at 24 MHz |
 | [PCIe link](docs/pcie.md) to the host | Works on the K7-480T; NiteFury II later |
 | [Noise source](docs/noise.md) for random numbers | Measured on one K7-480T; not certified |
-| [Key storage](docs/storage.md) in flash, locked with a passphrase | Works on one K7-480T, after a reload too; power-off not tested yet |
+| [Key storage](docs/storage.md) in flash, locked with a passphrase | Works on one K7-480T; the secret survives a power-off |
+| [Signing keys](docs/keys.md): ECDSA P-256, made from the stored secret | Works on one K7-480T; OpenSSL accepts the signatures |
 | Boot ROM and firmware | Self test and command loop only; no secure boot |
-| TPM 2.0 commands | Startup, SelfTest, GetRandom and Hash (SHA-256) |
+| TPM 2.0 commands | Startup, SelfTest, GetRandom, Hash (SHA-256), CreatePrimary, ReadPublic, Sign, FlushContext |
 
 ## Design
 
@@ -77,12 +78,12 @@ To build the shared core for either board, follow [docs/core.md](docs/core.md).
 | `bringup/` | First design to load on a new card |
 | `host/` | Program that sends commands to the card |
 | `flash/` | Backs up the K7-480T's flash |
-| `docs/` | The shared core: contents, limits, results |
+| `docs/` | How each part works, its limits and results |
 | `noise/` | Measures the noise source |
 | `rtl/` | The shared core |
 | `scripts/` | Fetch OpenTitan, build the self test, simulate |
-| `sim/` | Testbench |
-| `sw/` | Self test program |
+| `sim/` | Testbenches and tests |
+| `sw/` | Self test and command firmware |
 | `vivado/` | Build scripts |
 
 ## Further reading

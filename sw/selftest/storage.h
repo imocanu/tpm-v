@@ -40,7 +40,13 @@ uint32_t storage_unlock(const uint8_t passphrase[64]);
 uint32_t storage_change(const uint8_t old[64], const uint8_t new[64]);
 uint32_t storage_erase(void);
 void storage_lock(void);
+// Key for one purpose, named by the label
+uint32_t storage_derive(const char *label, uint32_t out[8]);
 uint32_t storage_mac(const uint8_t *data, uint32_t length, uint32_t digest[8]);
+
+// ---- what it needs from others
+
+void keys_forget(void);  // keys.c: whatever was made from the secret goes when it locks
 
 // ---- what it needs from the hardware (flash.c, selftest.c)
 

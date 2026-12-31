@@ -16,17 +16,28 @@ Key storage (docs/storage.md). The first three below change the card's flash:
     sudo host/tpmv_host.py mac FILE   HMAC of a file of up to 1024 bytes, with a key
                                       that only this card has
 
+Signing (docs/keys.md). The storage must be unlocked:
+
+    sudo host/tpmv_host.py pubkey     the card's public signing key, as PEM
+    sudo host/tpmv_host.py sign FILE SIGNATURE
+                                      sign a file of any length; writes the new file
+                                      SIGNATURE, for openssl dgst -sha256 -verify
+
 Needs root: it maps the card's 4 KB window through /sys. It never enables bus
 mastering, so the card cannot reach the computer's memory.
 """
+import base64
 import ctypes
 import getpass
 import hashlib
 import mmap
 import os
 import secrets
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import time
 
 VENDOR, DEVICE, SUBSYSTEM = 0x10EE, 0x7021, 0x7470
@@ -36,7 +47,13 @@ BUFFER_SIZE = 3968
 CRB_ID = 0x00025811
 
 STARTUP, SELF_TEST, HASH, GET_RANDOM = 0x144, 0x143, 0x17D, 0x17B
+CREATE_PRIMARY, SIGN, FLUSH_CONTEXT = 0x131, 0x15D, 0x165
 RC_INITIALIZE, RC_COMMAND_CODE = 0x100, 0x143
+RH_OWNER = 0x40000001
+# Authorization with an empty password
+NO_PASSWORD = struct.pack(">IIHBH", 9, 0x40000009, 0, 1, 0)
+# A signing key: ECC, SHA-256, stays in the card, ECDSA with SHA-256 on P-256
+KEY_TEMPLATE = bytes.fromhex("0023000b00040472000000100018000b0003001000000000")
 
 # This project's own commands for the key storage
 (STORAGE_STATUS, STORAGE_SETUP, STORAGE_UNLOCK, STORAGE_CHANGE, STORAGE_LOCK, STORAGE_ERASE,
@@ -49,6 +66,8 @@ STORAGE_ERRORS = {0x08E: "wrong passphrase", 0x148: "the storage is locked; unlo
                   0x14A: "nothing is stored, or it is damaged", 0x14C: "a secret is stored already",
                   0x923: "the flash is missing, or did not do as told",
                   RC_COMMAND_CODE: "this card's design has no key storage"}
+KEY_ERRORS = {**STORAGE_ERRORS, 0x902: "the card holds as many keys as it can; run lock, then unlock",
+              RC_COMMAND_CODE: "this card's design has no signing keys"}
 SLOW = 60  # seconds; two erases and the passphrase rounds take a few
 
 
@@ -117,8 +136,8 @@ class Card:
     def words(self, size):
         return b"".join(struct.pack("<I", self.read(BUFFER + i)) for i in range(0, size, 4))
 
-    def command(self, code, parameters=b"", seconds=2):
-        answer = self.send(struct.pack(">HII", 0x8001, 10 + len(parameters), code) + parameters,
+    def command(self, code, parameters=b"", seconds=2, tag=0x8001):
+        answer = self.send(struct.pack(">HII", tag, 10 + len(parameters), code) + parameters,
                            seconds)
         return struct.unpack(">I", answer[6:10])[0], answer[10:]
 
@@ -144,12 +163,90 @@ class Card:
         """State, good copies, records written, flash ID, last flash status"""
         return struct.unpack(">BBIIH", self.storage(STORAGE_STATUS))
 
+    def key_command(self, code, handle, parameters):
+        """A command with an empty password. Returns what follows the answer's header."""
+        rc, out = self.command(code, struct.pack(">I", handle) + NO_PASSWORD + parameters, tag=0x8002)
+        if rc:
+            raise OSError(KEY_ERRORS.get(rc, f"key command {code:#x} failed: {rc:#x}"))
+        return out
+
+    def make_key(self):
+        """Make the signing key; the same one every time. Returns handle and x, y."""
+        out = self.key_command(CREATE_PRIMARY, RH_OWNER,
+                               bytes.fromhex("000400000000") + struct.pack(">H", len(KEY_TEMPLATE)) +
+                               KEY_TEMPLATE + bytes(2 + 4))
+        # handle, length of the parameters, length of the public area, public area
+        point = out[10 + len(KEY_TEMPLATE) - 4:][:68]
+        if point[:2] != b"\0\x20" or point[34:36] != b"\0\x20":
+            raise OSError("unexpected public key")
+        return struct.unpack(">I", out[:4])[0], point[2:34] + point[36:]
+
+    def sign(self, handle, digest):
+        """ECDSA signature: r and s, 32 bytes each"""
+        out = self.key_command(SIGN, handle, struct.pack(">H", len(digest)) + digest +
+                               bytes.fromhex("0010" "8024400000070000"))
+        return out[10:42], out[44:76]
+
+    def flush(self, handle):
+        self.command(FLUSH_CONTEXT, struct.pack(">I", handle))
+
     def sha256(self, data):
         rc, out = self.command(HASH, struct.pack(">H", len(data)) + data +
                                struct.pack(">HI", 0x000B, 0x40000007))
         if rc:
             raise OSError(f"Hash failed: {rc:#x}")
         return out[2:34]
+
+
+def pem(point):
+    head = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+    text = base64.b64encode(head + point).decode()
+    lines = [text[i:i + 64] for i in range(0, len(text), 64)]
+    return "\n".join(["-----BEGIN PUBLIC KEY-----", *lines, "-----END PUBLIC KEY-----", ""])
+
+
+def der(r, s):
+    def integer(b):
+        b = b.lstrip(b"\0")
+        b = b if b and b[0] < 0x80 else b"\0" + b
+        return bytes([2, len(b)]) + b
+    body = integer(r) + integer(s)
+    return bytes([0x30, len(body)]) + body
+
+
+def openssl_accepts(point, signature, data):
+    """Let OpenSSL, which knows nothing of the card, check a signature"""
+    with tempfile.TemporaryDirectory() as folder:
+        for name, content in (("key", pem(point).encode()), ("signature", signature), ("data", data)):
+            with open(f"{folder}/{name}", "wb") as f:
+                f.write(content)
+        return subprocess.run(["openssl", "dgst", "-sha256", "-verify", f"{folder}/key", "-signature",
+                               f"{folder}/signature", f"{folder}/data"], capture_output=True).returncode == 0
+
+
+def test_keys(card, check, count=20):
+    if card.command(STORAGE_STATUS)[1][:1] != bytes([UNLOCKED]):
+        print("  --   signing not tested: the storage is not unlocked")
+        return
+    if not shutil.which("openssl"):
+        print("  --   signing not tested: it needs the openssl program")
+        return
+    start = time.monotonic()
+    first, point = card.make_key()
+    ms = (time.monotonic() - start) * 1000
+    second, again = card.make_key()
+    card.flush(second)
+    check(point == again, f"signing key made twice, the same, {ms:.0f} ms")
+    ok, spent, seen = True, 0, set()
+    for i in range(count):
+        data = os.urandom(i * 50)
+        start = time.monotonic()
+        r, s = card.sign(first, hashlib.sha256(data).digest())
+        spent += time.monotonic() - start
+        seen.add(r)
+        ok &= openssl_accepts(point, der(r, s), data) and not openssl_accepts(point, der(r, s), data + b"x")
+    card.flush(first)
+    check(ok and len(seen) == count, f"{count} signatures accepted by OpenSSL, {spent / count * 1000:.0f} ms each")
 
 
 def test(card):
@@ -183,6 +280,7 @@ def test(card):
     blocks = {data[i:i + 8] for i in range(0, len(data), 8)}
     check(len(blocks) == count * 4 and abs(ones - 0.5) < 0.01,
           f"{len(data)} random bytes, no repeats, {ones:.1%} ones, {ms:.2f} ms per 32")
+    test_keys(card, check)
     print("RESULT FAIL" if failed else "RESULT PASS")
     return failed != 0
 
@@ -249,6 +347,21 @@ def short_file(name):
     return data
 
 
+def sign_file(card, name, output):
+    with open(name, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").digest()
+    if os.path.exists(output):
+        sys.exit(f"{output} exists already")
+    handle, _ = card.make_key()
+    try:
+        signature = der(*card.sign(handle, digest))
+    finally:
+        card.flush(handle)
+    with open(output, "xb") as f:
+        f.write(signature)
+    print(f"signature written to {output}")
+
+
 def main():
     cards = find()
     if not cards:
@@ -269,6 +382,14 @@ def main():
         data = short_file(sys.argv[2])
         card.start()
         print(card.storage(STORAGE_MAC, data)[2:].hex())
+    elif sys.argv[1:] == ["pubkey"]:
+        card.start()
+        handle, point = card.make_key()
+        card.flush(handle)
+        print(pem(point), end="")
+    elif len(sys.argv) == 4 and sys.argv[1] == "sign":
+        card.start()
+        sign_file(card, sys.argv[2], sys.argv[3])
     elif sys.argv[1:] in (["setup"], ["change"], ["erase"]):
         card.start()
         change_storage(card, sys.argv[1])

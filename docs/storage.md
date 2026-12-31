@@ -2,9 +2,8 @@
 
 The card can keep one random secret through a power-off. The secret is made
 inside the card, stored encrypted in the card's flash, and unlocked with a
-passphrase. Keys for each purpose are derived from it. So far one purpose
-exists: an HMAC key for the host, to show that it works. TPM 2.0 keys are to
-follow.
+passphrase. Keys for each purpose are derived from it: TPM 2.0 [signing
+keys](keys.md), and an HMAC key for the host.
 
 Only the K7-480T has this. On a NiteFury II the storage reports that no flash is
 there.
@@ -24,8 +23,10 @@ sudo host/tpmv_host.py erase       # destroy the secret
 ```
 
 The storage locks itself when the card loses power, when its design is loaded
-again and when the computer restarts. **There is no way to recover a lost
-passphrase.**
+again and when the computer restarts. A power-off also removes the design from
+the FPGA: load it and restart the computer, as in
+[the PCIe notes](pcie.md#try-it-on-the-card), then unlock. **There is no way to
+recover a lost passphrase.**
 
 ## What it protects, and what it does not
 
@@ -139,6 +140,9 @@ On that card, the same day:
 - The FPGA was then cleared by loading the design again. The new passphrase
   unlocked the storage, and `mac` gave the same value for the same file as before
   the reload. So the secret came back from the flash.
+- The computer was then shut down and unplugged. Afterwards the design was
+  gone from the FPGA. With it loaded again and the computer restarted, the
+  passphrase unlocked the storage and `mac` gave the same value once more.
 
-Not tested on a card yet: switching the power off, whether idle or during a
-write, and `erase`. Power cuts during a write have only been simulated.
+Not tested on a card yet: `erase`, and losing power during a write, which has
+only been simulated.

@@ -1,13 +1,15 @@
 #!/bin/bash
 # Run the self test on the simulated core with Vivado's simulator.
 #
-#   scripts/simulate.sh [--host] [--checks] [NAME=VALUE ...]
+#   scripts/simulate.sh [--host] [--full] [--checks] [NAME=VALUE ...]
 #
 #   --host        play a PCIe host that sends commands to the firmware
+#   --full        include the P-256 self test, which takes minutes
 #   --checks      turn on OpenTitan's built-in assertions; OTBN then uses its
 #                 flip-flop registers, because its assertions need them
 #   NAME=VALUE    core parameters, such as AesMasked=0; with --host, Storage=1 tests
-#                 the key storage, and Storage=2 what happens when it is interrupted
+#                 the key storage, Storage=2 what happens when it is interrupted, and
+#                 Storage=3 a signing key (minutes)
 #
 # Needs scripts/prepare.sh first, and the Vivado programs on the PATH.
 set -euo pipefail
@@ -19,13 +21,20 @@ if [ "${1:-}" = --host ]; then
   shift
   bench=tb_host
 fi
+image=selftest_sim
+full=
+if [ "${1:-}" = --full ]; then
+  shift
+  image=selftest_full
+  full=-full
+fi
 defines=(-d SYNTHESIS) # leaves out OpenTitan's assertions
 if [ "${1:-}" = --checks ]; then
   shift
   defines=()
   set -- OtbnFpgaRf=0 "$@"
 fi
-name=$(echo "$bench" "$@" | tr ' =' '-_')
+name=$(echo "$bench$full" "$@" | tr ' =' '-_')
 out=$work/$name
 vivado_data=$(dirname "$(dirname "$(readlink -f "$(command -v xvlog)")")")/data
 
@@ -36,7 +45,7 @@ export CPATH=/usr/include/$arch${CPATH:+:$CPATH}
 
 mkdir -p "$out"
 cd "$out"
-cp "$work/sw/selftest_sim.vmem" selftest.vmem
+cp "$work/sw/$image.vmem" selftest.vmem
 
 # File list and include folders from the FuseSoC result
 proj=$work/core/out/synth-vivado

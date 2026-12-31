@@ -1,11 +1,17 @@
 // Commands from the host, in TPM 2.0 format, through the mailbox.
 //
-// Only Startup, SelfTest, GetRandom and Hash (SHA-256) exist so far, and this
-// project's own commands for the key storage (docs/storage.md).
+// Only Startup, SelfTest, GetRandom, Hash (SHA-256) and signing keys (keys.c) exist
+// so far, and this project's own commands for the key storage (docs/storage.md).
 #include "host.h"
+#include "keys.h"
 #include "storage.h"
 
+#ifdef FAKE_CARD  // a test on the computer (sim/fake_card.c)
+extern uint32_t mailbox[1024];
+#define MAILBOX (uintptr_t)mailbox
+#else
 #define MAILBOX 0x42000000u
+#endif
 #define STATUS (*(volatile uint32_t *)(MAILBOX + 0x00))
 #define CONTROL (*(volatile uint32_t *)(MAILBOX + 0x04))
 #define BUFFER ((volatile uint32_t *)(MAILBOX + 0x80))
@@ -13,9 +19,9 @@
 #define MAX_DATA 1024u  // largest input of one Hash command
 
 enum {
-  kNoSessions = 0x8001,
+  kNoSessions = 0x8001, kSessions = 0x8002,
   kStartup = 0x144, kSelfTest = 0x143, kGetRandom = 0x17b, kHash = 0x17d,
-  kSuccess = 0, kBadTag = 0x01e, kInitialize = 0x100, kCommandSize = 0x142,
+  kSuccess = 0, kBadTag = 0x01e, kInitialize = 0x100, kCommandSize = 0x142, kAuthContext = 0x145,
   kCommandCode = 0x143, kInsufficient = 0x09a, kSize = 0x095, kValue = 0x084, kHashAlg = 0x083,
   kSha256 = 0x000b, kTicketHashcheck = 0x8024,
   // Not in the TPM standard, which leaves these numbers to the vendor
@@ -108,9 +114,13 @@ static uint32_t storage_command(uint32_t code, uint32_t size, uint32_t *end) {
 
 // Run the command of `size` bytes. Returns the result code and the end of the
 // answer, whose parameters start at byte 10.
-static uint32_t run(uint32_t size, uint32_t *end) {
+static uint32_t run(uint32_t size, int sessions, uint32_t *end) {
   uint32_t code = get(6, 4);
   if (!started && code != kStartup) return kInitialize;
+  if (code == kCreatePrimary || code == kSign || code == kReadPublic || code == kFlushContext) {
+    return keys_command(code, sessions, buf.byte, size, end);
+  }
+  if (sessions) return kAuthContext;  // nothing below asks for authorization
   switch (code) {
     case kStartup:
       if (started) return kInitialize;
@@ -173,14 +183,14 @@ void host_poll(void) {
   uint32_t tag = get(0, 2), size = get(2, 4), end = 10, used = 3, result;
   if (size < 10 || size > BUFFER_SIZE) {
     result = kCommandSize;
-  } else if (tag != kNoSessions) {
+  } else if (tag != kNoSessions && tag != kSessions) {
     result = kBadTag;
   } else {
     used = (size + 3) / 4;
     for (uint32_t i = 3; i < used; i++) buf.word[i] = BUFFER[i];
-    result = run(size, &end);
+    result = run(size, tag == kSessions, &end);
   }
-  put(0, 2, result == kBadTag ? 0x00c4 : kNoSessions);
+  put(0, 2, result == kBadTag ? 0x00c4 : result ? kNoSessions : tag);
   put(2, 4, end);
   put(6, 4, result);
   // What is left of the command, perhaps a passphrase, goes from both buffers

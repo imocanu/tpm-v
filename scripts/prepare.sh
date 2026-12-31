@@ -63,11 +63,34 @@ data = open(sys.argv[1], "rb").read()
 words = struct.unpack(f"<{len(data) // 4}I", data)
 print("static const uint32_t otbn_add[] = {%s};" % ", ".join(f"0x{w:08x}" for w in words))
 EOF
-# Two images: the real one, and one for simulation with fewer passphrase rounds
-for image in selftest:100000 selftest_sim:3; do
-name=${image%:*}
-"${riscv}gcc" -DSTRETCH_ROUNDS="${image#*:}u" -march=rv32imc_zicsr -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -Wl,--build-id=none \
-  -T "$src/link.ld" -I. -I"$src" -o $name.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" "$src/storage.c" "$src/flash.c" "$src/mem.c" -lgcc
+# OpenTitan's P-256 program, with its constants and the addresses of its variables
+export RV32_TOOL_LD=$(command -v "${riscv}ld")
+parts=()
+for part in run_p256 p256_{a2b,b2a,base,isoncurve,isoncurve_check,isoncurve_proj,shared_key,sign,verify}; do
+  RV32_TOOL_AS=$(command -v "${riscv}as") python3 "$ot/hw/ip/otbn/util/otbn_as.py" -o $part.o "$ot/sw/otbn/crypto/$part.s"
+  parts+=($part.o)
+done
+python3 "$ot/hw/ip/otbn/util/otbn_ld.py" -o run_p256.elf "${parts[@]}"
+python3 - run_p256.elf > run_p256.h <<'EOF'
+import struct, sys
+from elftools.elf.elffile import ELFFile
+elf = ELFFile(open(sys.argv[1], "rb"))
+for section, name in ((".text", "run_p256"), (".data", "run_p256_data")):
+    data = elf.get_section_by_name(section).data()
+    words = struct.unpack(f"<{len(data) // 4}I", data)
+    print(f"static const uint32_t {name}[] = {{%s}};" % ", ".join(f"0x{w:08x}" for w in words))
+symbols = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()}
+assert symbols["_dmem_data_start"] == 0
+wanted = "mode msg r s x y d0_io d1_io k0_io k1_io".split()
+wanted += ["MODE_" + m for m in "SIGN SIGN_CONFIG_K BASE_POINT_MULT ARITH_SHARE_SECRET_KEY".split()]
+print("enum { %s };" % ", ".join(f"P256_{n} = {symbols[n]:#x}" for n in wanted))
+EOF
+# Three images: the real one, and two for simulation with fewer passphrase rounds, the
+# second also without the P-256 self test
+for image in selftest:100000:1 selftest_full:3:1 selftest_sim:3:0; do
+IFS=: read -r name rounds p256 <<< "$image"
+"${riscv}gcc" -DSTRETCH_ROUNDS="${rounds}u" -DP256_TEST=$p256 -march=rv32imc_zicsr -mabi=ilp32 -Os -Wall -Wextra -Werror -ffreestanding -fno-tree-loop-distribute-patterns -nostdlib -Wl,--build-id=none \
+  -T "$src/link.ld" -I. -I"$src" -o $name.elf "$src/crt0.S" "$src/selftest.c" "$src/host.c" "$src/keys.c" "$src/p256.c" "$src/storage.c" "$src/flash.c" "$src/mem.c" -lgcc
 "${riscv}objcopy" -O binary $name.elf $name.bin
 python3 - $name.bin > $name.vmem <<'EOF'
 import sys

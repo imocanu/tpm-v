@@ -16,6 +16,8 @@
 #include "uart_regs.h"
 #include "otbn_add.h"
 #include "host.h"
+#include "hw.h"
+#include "p256.h"
 #include "storage.h"
 
 #define UART 0x40000000u
@@ -32,10 +34,6 @@
 #define TRUE4 0x6u  // OpenTitan's multi-bit booleans
 #define FALSE4 0x9u
 
-#define REG(base, name) (*(volatile uint32_t *)((base) + name##_REG_OFFSET))
-#define WORD(addr) (*(volatile uint32_t *)(addr))
-#define BIT(name) (1u << name##_BIT)
-
 static uint32_t test;
 
 static void show(uint32_t bits) { REG(GPIO, GPIO_DIRECT_OUT) = bits | test << 8; }
@@ -51,19 +49,17 @@ static void begin(uint32_t number) {
   show(4);
 }
 
-static void check(int ok, uint32_t detail) {
+void check(int ok, uint32_t detail) {
   if (!ok) fail(detail);
 }
 
 // Wait until (register & mask) == value; fail after about a second.
-static void wait_for(uint32_t addr, uint32_t mask, uint32_t value, uint32_t detail) {
+void wait_for(uint32_t addr, uint32_t mask, uint32_t value, uint32_t detail) {
   for (uint32_t i = 0; i < CLK_HZ / 10; i++) {
     if ((WORD(addr) & mask) == value) return;
   }
   fail(detail);
 }
-#define WAIT(base, name, mask, value, detail) \
-  wait_for((base) + name##_REG_OFFSET, mask, value, detail)
 
 // ---- 1: RAM, including byte writes and code running from RAM
 
@@ -313,7 +309,16 @@ static void test_otbn(void) {
   check(random != 0, 5);
 }
 
-// ---- 6: UART
+// ---- 6: a P-256 signature on OTBN (p256.c). The simulation leaves it out unless told
+// otherwise, because it takes 600,000 cycles.
+
+static void test_p256(void) {
+  begin(6);
+  p256_load();
+  if (P256_TEST) p256_test();
+}
+
+// ---- 7: UART
 
 static void send(const char *s) {
   REG(UART, UART_CTRL) = (uint32_t)(((uint64_t)BAUD << 20) / CLK_HZ) << UART_CTRL_NCO_OFFSET |
@@ -333,9 +338,10 @@ int main(void) {
   test_random();
   test_aes();
   test_otbn();
-  begin(6);
-  send("PASS\r\n");
+  test_p256();
   begin(7);
+  send("PASS\r\n");
+  begin(8);
   check(!(REG(GPIO, GPIO_DATA_IN) >> 31), 1);  // no block raised an alert
 
   storage_start();

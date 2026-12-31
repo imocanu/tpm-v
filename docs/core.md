@@ -8,7 +8,7 @@ small top level of our own. OpenTitan itself is not copied here:
 | Block | Use |
 |---|---|
 | Ibex | 32-bit RISC-V CPU, with memory protection |
-| OTBN | Big-number unit for RSA and elliptic curves |
+| OTBN | Big-number unit; runs the P-256 [signatures](keys.md) |
 | HMAC | SHA-256/384/512 and HMAC |
 | AES | AES-128/192/256, masked against power analysis |
 | entropy_src, CSRNG, EDN | Random numbers, from our own [noise source](noise.md) |
@@ -27,7 +27,8 @@ This is a prototype. Do not put real secrets in it.
 
 - The [noise source](noise.md) has been measured on one K7-480T card only, and
   is not certified. It has not been measured on a NiteFury II.
-- OTBN's memory scrambling key is a constant.
+- OTBN's memory scrambling key is a constant until the self test replaces it with a
+  random one. No secret is there before that.
 - [Stored keys](storage.md) are only as safe as the passphrase, and an older copy
   of the flash can be put back unnoticed.
 - Alerts only light an LED and set a GPIO bit; nothing is erased.
@@ -37,8 +38,8 @@ This is a prototype. Do not put real secrets in it.
 
 ## Self test
 
-The boot ROM holds `sw/selftest`: RAM, SHA-256, random numbers, AES, OTBN, UART
-and alerts. After it passes, the program answers [commands from the
+The boot ROM holds `sw/selftest`: RAM, SHA-256, random numbers, AES, OTBN, a P-256
+signature, UART and alerts. After it passes, the program answers [commands from the
 host](pcie.md). GPIO bit 0 means pass, bit 1 fail, bits 15:8 the test number.
 
 | Meaning | K7-480T | NiteFury II |
@@ -75,6 +76,7 @@ export TPMV_WORK=~/tpm-v-work            # downloads and builds go here
 export RISCV=riscv64-unknown-elf-        # compiler prefix
 scripts/prepare.sh
 scripts/simulate.sh                      # as built for the FPGA
+scripts/test_keys.sh                     # command firmware, on the computer
 scripts/simulate.sh --checks             # with OpenTitan's assertions
 vivado -mode batch -source vivado/build_core.tcl -tclargs k7_480t
 vivado -mode batch -source vivado/build_core.tcl -tclargs nitefury2

@@ -586,10 +586,10 @@ module tpmv_core
   );
   assign csrng_req[1] = csrng_pkg::CSRNG_REQ_DEFAULT;
 
-  edn_pkg::edn_req_t [2:0] edn_req; // AES, OTBN RND, OTBN URND
-  edn_pkg::edn_rsp_t [2:0] edn_rsp;
+  edn_pkg::edn_req_t [3:0] edn_req; // AES, OTBN RND, OTBN URND, OTBN memory key
+  edn_pkg::edn_rsp_t [3:0] edn_rsp;
 
-  edn #(.NumEndPoints(3), .AlertAsyncOn('0)) u_edn (
+  edn #(.NumEndPoints(4), .AlertAsyncOn('0)) u_edn (
     .clk_i, .rst_ni,
     .tl_i (peri_h2d[PeriEdn]), .tl_o (peri_d2h[PeriEdn]),
     .edn_i (edn_req), .edn_o (edn_rsp),
@@ -629,23 +629,22 @@ module tpmv_core
     .idle_o ()
   );
 
-  // OTBN scrambles its memories with a key from OpenTitan's OTP controller,
-  // which this core leaves out. A fixed key answers instead: the memories work,
-  // but the scrambling hides nothing.
+  // OTBN scrambles its memories. A secure wipe replaces the key, so nothing written
+  // before can be read again. OpenTitan's OTP controller, which this core leaves out,
+  // would supply the new key; here it is a random number. Until the first wipe after a
+  // reset the key is a constant.
   otp_ctrl_pkg::otbn_otp_key_req_t otbn_key_req;
   otp_ctrl_pkg::otbn_otp_key_rsp_t otbn_key_rsp;
-  logic otbn_key_ack_q;
+  assign otbn_key_rsp.seed_valid = 1'b0;
 
-  always_ff @(posedge clk_i or negedge rst_ni) begin
-    if (!rst_ni) otbn_key_ack_q <= 1'b0;
-    else         otbn_key_ack_q <= otbn_key_req.req & ~otbn_key_ack_q;
-  end
-  assign otbn_key_rsp = '{
-    ack:        otbn_key_ack_q,
-    key:        otbn_pkg::RndCnstOtbnKeyDefault,
-    nonce:      otbn_pkg::RndCnstOtbnNonceDefault,
-    seed_valid: 1'b0
-  };
+  prim_edn_req #(
+    .OutWidth (otp_ctrl_pkg::OtbnKeyWidth + otp_ctrl_pkg::OtbnNonceWidth)
+  ) u_otbn_key (
+    .clk_i, .rst_ni, .req_chk_i (1'b1),
+    .req_i (otbn_key_req.req), .ack_o (otbn_key_rsp.ack),
+    .data_o ({otbn_key_rsp.key, otbn_key_rsp.nonce}), .fips_o (), .err_o (),
+    .clk_edn_i (clk_i), .rst_edn_ni (rst_ni), .edn_o (edn_req[3]), .edn_i (edn_rsp[3])
+  );
 
   otbn #(
     .RegFile      (OtbnFpgaRf ? otbn_pkg::RegFileFPGA : otbn_pkg::RegFileFF),
