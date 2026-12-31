@@ -324,6 +324,41 @@ module tb_host #(
     return s;
   endfunction
 
+  // Zeros in three pieces, another hash after each. Must equal the hash in one piece, or
+  // for more than that can hold, the value from OpenSSL.
+  task automatic hash_sequence(int a, int b, int last, string what);
+    bytes_t r;
+    string digest;
+    if (a + b + last <= 1024) begin
+      raw({$sformatf("8001%h0000017d%h", 18 + a + b + last, 16'(a + b + last)), zeros(a + b + last), "000b40000007"}, r);
+      digest = text(r);
+      digest = digest.substr(24, 87);
+    end else begin
+      digest = "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad";
+    end
+    command("80010000000e000001860000000b", {"80010000000e00000000", "80000000"}, "HashSequenceStart");
+    sequence_update(a);
+    sequence_update(b);
+    command({$sformatf("8002%h0000013e80000000", 33 + last), NoPassword, $sformatf("%h", 16'(last)), zeros(last), "40000007"},
+            {"80020000003d00000000", "0000002a", "0020", digest, "80244000000700000000010000"},
+            {"SequenceComplete: ", what});
+  endtask
+
+  task automatic sequence_update(int size);
+    command({$sformatf("8002%h0000015c80000000", 29 + size), NoPassword, $sformatf("%h", 16'(size)), zeros(size)},
+            "80020000001300000000000000000000010000", "SequenceUpdate");
+    command({"8001000000150000017d0003616263", "000b", "40000007"},
+            {"80010000003400000000", "0020",
+             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+             "8024", "40000007", "0000"}, "another hash in between");
+  endtask
+
+  function automatic string zeros(int n);
+    string s = "";
+    repeat (n) s = {s, "00"};
+    return s;
+  endfunction
+
   // Flip one bit of the private key in the core's RAM, as a fault would. The card must
   // notice that the signature is wrong, keep it and stop.
   task automatic damaged_key_test(string sign_abc);
@@ -610,10 +645,13 @@ module tb_host #(
     command("8001000000160000017a00000001400000000000007f",
             {"80010000001f00000000", "00", "00000001", "00000003", "400000014000000740000009"}, "GetCapability: handles");
     command("8001000000160000017a000000060000012900000001",
-            {"80010000001b00000000", "01", "00000006", "00000001", "0000012900000015"}, "GetCapability: one property");
+            {"80010000001b00000000", "01", "00000006", "00000001", "0000012900000018"}, "GetCapability: one property");
     raw({"80010000002b00000176", "4000000740000007", "0010", {16{"a5"}}, "0000", "00", "0010", "000b"}, r);
     check(r.size() == 32 && r[9] == 0 && r[10] == 8'h02 && r[15] == 16, "StartAuthSession");
     command("80010000000e0000016502000000", {Refused, "00000000"}, "FlushContext of a session");
+    hash_sequence(64, 64, 64, "ends with a whole block");
+    hash_sequence(1, 200, 3, "ends with a part");
+    hash_sequence(1024, 1024, 0, "nothing at the end");
     command("80010000000a0000017c", {"80010000001000000000", "000000000000"}, "GetTestResult");
     command("80010000000c000001450000", {Refused, "00000000"}, "Shutdown");
     command("80010000000c0000017b0000", {"80010000000c00000000", "0000"}, "GetRandom of nothing");

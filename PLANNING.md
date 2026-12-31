@@ -17,7 +17,6 @@ The K7-480T comes first; the NiteFury II follows with the same core.
 
 ## 2. A TPM that other programs can use
 
-- [ ] Hash sequences, so that the tools can hash and sign files of more than 1,024 bytes
 - [ ] Salted sessions and encrypted parameters, so that recorded traffic does not help to
       guess a password, and a new key's password does not cross the link in the clear
 - [ ] Policy sessions, several sessions in one command, and saved sessions

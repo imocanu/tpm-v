@@ -95,6 +95,37 @@ void sha256(const uint8_t *data, uint32_t length, uint32_t digest[8]) {
   REG(HMAC, HMAC_INTR_STATE) = 1;
 }
 
+void sha256_part(uint32_t state[8], uint64_t blocks, const uint8_t *data, uint32_t length, int last) {
+  const uint32_t cfg = HMAC_CFG_DIGEST_SIZE_VALUE_SHA2_256 << HMAC_CFG_DIGEST_SIZE_OFFSET |
+                       HMAC_CFG_KEY_LENGTH_VALUE_KEY_256 << HMAC_CFG_KEY_LENGTH_OFFSET;
+  const uint32_t before = test;
+  test = 2;
+  WAIT(HMAC, HMAC_STATUS, BIT(HMAC_STATUS_HMAC_IDLE), BIT(HMAC_STATUS_HMAC_IDLE), 18);
+  REG(HMAC, HMAC_CFG) = cfg;  // the state can only be written while SHA is off
+  if (blocks) {
+    for (uint32_t i = 0; i < 8; i++) (&REG(HMAC, HMAC_DIGEST_0))[i] = state[i];
+    REG(HMAC, HMAC_MSG_LENGTH_LOWER) = (uint32_t)(blocks << 9);
+    REG(HMAC, HMAC_MSG_LENGTH_UPPER) = (uint32_t)(blocks >> 23);
+  }
+  REG(HMAC, HMAC_CFG) = cfg | BIT(HMAC_CFG_SHA_EN);
+  REG(HMAC, HMAC_CMD) = blocks ? BIT(HMAC_CMD_HASH_CONTINUE) : BIT(HMAC_CMD_HASH_START);
+  for (uint32_t i = 0; i < length; i++) *(volatile uint8_t *)(HMAC + HMAC_MSG_FIFO_REG_OFFSET) = data[i];
+  if (!last) {
+    // The command for this, hash_stop, can hang the block (OpenTitan issue 24767). Do as
+    // OpenTitan's own driver: wait until the last block must be done, more than 80 clocks,
+    // and take the state. What follows only brings the block to rest.
+    WAIT(HMAC, HMAC_STATUS, BIT(HMAC_STATUS_FIFO_EMPTY), BIT(HMAC_STATUS_FIFO_EMPTY), 19);
+    for (volatile uint32_t i = 0; i < 100; i++) {}
+    for (uint32_t i = 0; i < 8; i++) state[i] = (&REG(HMAC, HMAC_DIGEST_0))[i];
+    check(REG(HMAC, HMAC_MSG_LENGTH_LOWER) == (uint32_t)((blocks << 9) + 8 * length), 20);
+  }
+  REG(HMAC, HMAC_CMD) = BIT(HMAC_CMD_HASH_PROCESS);
+  WAIT(HMAC, HMAC_INTR_STATE, 1, 1, 21);
+  if (last) for (uint32_t i = 0; i < 8; i++) state[i] = (&REG(HMAC, HMAC_DIGEST_0))[i];
+  REG(HMAC, HMAC_INTR_STATE) = 1;
+  test = before;
+}
+
 // HMAC with a 64-byte key; shorter keys are padded with zeros, as the standard says.
 // The block takes key, message and digest words most significant byte first.
 static void hmac_key(const uint8_t key[64]) {
@@ -153,6 +184,18 @@ static void test_hmac(void) {
   static const uint8_t key[64] = "Jefe";
   hmac_sha256(key, (const uint8_t *)"what do ya want for nothing?", 28, digest);
   for (uint32_t i = 0; i < 8; i++) check(digest[i] == mac[i], 10 + i);
+  // A hash in parts, with another one in between, and one that ends with a whole block
+  uint8_t data[196];  // whole words: RAM that was never written is unknown in simulation
+  uint32_t state[8];
+  for (uint32_t i = 0; i < sizeof data; i++) data[i] = (uint8_t)(i * 7);
+  for (uint32_t size = 192; size <= 195; size += 3) {
+    sha256_part(state, 0, data, 64, 0);
+    sha256(data, 5, digest);
+    sha256_part(state, 1, data + 64, 128, 0);
+    sha256_part(state, 3, data + 192, size - 192, 1);
+    sha256(data, size, digest);
+    for (uint32_t i = 0; i < 8; i++) check(digest[i] == state[i], 22 + i);
+  }
 }
 
 // ---- 3: random numbers, from the noise source to firmware

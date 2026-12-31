@@ -57,6 +57,9 @@ int flash_run(uint32_t op, uint32_t address, uint32_t data, uint32_t *result);
 
 void random_words(uint32_t r[8]);
 void sha256(const uint8_t *data, uint32_t length, uint32_t digest[8]);
+// One part of a longer hash. `state` is what the part before it, of `blocks` blocks of 64
+// bytes, has left. The last part leaves the digest; all others must be whole blocks.
+void sha256_part(uint32_t state[8], uint64_t blocks, const uint8_t *data, uint32_t length, int last);
 void hmac_sha256(const uint8_t key[64], const uint8_t *data, uint32_t length, uint32_t digest[8]);
 void stretch(const uint8_t passphrase[64], const uint32_t salt[8], uint32_t out[8]);
 

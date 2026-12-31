@@ -5,6 +5,7 @@
 #include "host.h"
 #include "capability.h"
 #include "keys.h"
+#include "sequence.h"
 #include "session.h"
 #include "storage.h"
 
@@ -116,7 +117,7 @@ static uint32_t run(uint32_t size, int sessions, uint32_t *end) {
   if (!started && code != kStartup) return kInitialize;
   switch (code) {
     case kCreatePrimary: case kSign: case kContextLoad: case kContextSave: case kFlushContext:
-    case kReadPublic:
+    case kReadPublic: case kHashSequenceStart: case kSequenceUpdate: case kSequenceComplete:
       return keys_command(code, sessions, buf.byte, size, end);
   }
   if (sessions) return kAuthContext;  // nothing below asks for authorization
@@ -173,22 +174,12 @@ static uint32_t run(uint32_t size, int sessions, uint32_t *end) {
       if (take(12 + length, 2) != kAlgSha256) return kHash | PARAMETER(2);
       uint32_t hierarchy = take(14 + length, 4);
       if (hierarchy != RH_NULL && hierarchy != RH_OWNER) return kValue | PARAMETER(3);
-      uint8_t digest[32], proof[32];
+      uint8_t digest[32];
       hash(&buf.byte[12], length, digest);
-      // The card's own structures start like this. No ticket, so that nobody can have a
-      // forged one signed.
-      if (length >= 4 && take(12, 4) == 0xff544347) hierarchy = RH_NULL;
-      if (hierarchy == RH_OWNER) {
-        uint32_t result = hash_ticket(digest, proof);
-        if (result) return result;
-      }
+      const uint32_t first = length >= 4 ? take(12, 4) : 0;
       c.at = 10;
-      put(&c, 2, 32);
-      put_bytes(&c, digest, 32);
-      put(&c, 2, kTicketHashcheck);
-      put(&c, 4, hierarchy);
-      put(&c, 2, hierarchy == RH_OWNER ? 32 : 0);
-      if (hierarchy == RH_OWNER) put_bytes(&c, proof, 32);
+      uint32_t result = put_hashed(&c, digest, hierarchy, first);
+      if (result) return result;
       *end = c.at;
       return kSuccess;
     }

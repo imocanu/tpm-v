@@ -14,6 +14,7 @@ revision. It has only a small part of the standard and is not certified.
 | TPM2_GetCapability | algorithms, handles, commands, properties and curves; empty lists for the rest |
 | TPM2_GetRandom | up to 32 bytes, with fresh noise in every request |
 | TPM2_Hash | SHA-256, up to 1,024 bytes; owner or null hierarchy |
+| TPM2_HashSequenceStart, SequenceUpdate, SequenceComplete | SHA-256 of any length, up to 1,024 bytes in each command |
 | TPM2_StartAuthSession | HMAC sessions only, see below |
 | TPM2_ContextSave, ContextLoad | keys only, see below |
 | TPM2_CreatePrimary, ReadPublic, Sign, FlushContext | [signing keys](keys.md) |
@@ -41,6 +42,17 @@ object, so:
 - without a password on the key the HMAC proves nothing: anyone can compute it.
 
 Policy sessions, several sessions in one command, and saved sessions do not exist yet.
+
+## Long hashes
+
+A hash sequence takes its data in several commands. It uses one of the three places for
+keys until it is complete, and other commands can come in between. It can have a password
+of its own. Without the secret it works too, but then gives no ticket for the owner.
+
+To set a hash aside, OpenTitan's hash block has a stop command, which can hang the block
+([issue 24767](https://github.com/lowRISC/opentitan/issues/24767)). The firmware does not
+use it. As OpenTitan's own driver does, it waits until the block has finished and reads
+its state.
 
 ## Saved keys
 
@@ -99,9 +111,8 @@ Some things to know:
     -a 'fixedtpm|fixedparent|sensitivedataorigin|userwithauth|noda|sign' -c key.ctx
   ```
 
-- For a file of more than 1,024 bytes, `tpm2_sign` and `tpm2_hash` use commands that the
-  card does not have. Make the digest with another program and sign it with
-  `tpm2_sign -d -s ecdsa`.
+- `tpm2_sign` and `tpm2_hash` send the whole file to the card. For a large one it is
+  faster to make the digest with another program and sign that: `tpm2_sign -d -s ecdsa`.
 
 ## Tests
 
@@ -123,7 +134,7 @@ scripts/simulate.sh --host Storage=5      # a key saved and loaded again in the 
 ## Results
 
 Built for the K7-480T on 2026-12-31 with Vivado 2026.1: the same size as before, 96,845
-LUTs (32%), since only the firmware changed. It takes 22.2 of the 32 KB of boot ROM. In
+LUTs (32%), since only the firmware changed. It takes 24.8 of the 32 KB of boot ROM. In
 simulation at 24 MHz, loading a saved key takes about as long as making it, 26 ms.
 
 The tests above pass, with tpm2-tools 5.7.
@@ -136,3 +147,6 @@ tpm2-tools work with the same card through the bridge, as a normal user. They ma
 with and without a password, and OpenSSL accepts their signatures. The key is the one that
 `host/tpmv_host.py pubkey` gives. `tpm2_sign` takes about 0.1 s in all, of which the card
 needs 26 ms to load the key and 44 ms to sign.
+
+Files of any length work on the card too. `tpm2_hash` took 10.5 s for a file of 8.6 MB,
+about 0.8 MB/s, and gave the same digest as `sha256sum`.

@@ -3,8 +3,8 @@
 // standard wants for primary keys: the same template gives the same key again, and
 // nothing about it is stored. Private keys never leave this file and p256.c.
 #include "keys.h"
-#include "fields.h"
 #include "p256.h"
+#include "sequence.h"
 #include "session.h"
 
 // fixedTPM, fixedParent, sensitiveDataOrigin, userWithAuth, noDA, sign. Nothing else is
@@ -83,11 +83,19 @@ static int find(uint32_t handle, uint32_t *i) {
   return *i < SLOTS && slot[*i].used;
 }
 
-int keys_used(uint32_t i) { return i < SLOTS && slot[i].used; }
+int keys_used(uint32_t i) { return i < SLOTS && (slot[i].used || sequence_used(i)); }
+static uint32_t first_free(void) {
+  uint32_t i = 0;
+  while (i < SLOTS && keys_used(i)) i++;
+  return i;
+}
 static void forget(uint32_t i) { wipe(&slot[i], sizeof slot[i]); }
 
 void keys_forget(void) {
-  for (uint32_t i = 0; i < SLOTS; i++) if (slot[i].used) forget(i);
+  for (uint32_t i = 0; i < SLOTS; i++) {
+    if (slot[i].used) forget(i);
+    if (sequence_used(i)) sequence_forget(i);
+  }
   for (uint32_t i = 0; i < SESSIONS; i++) if (session_used(i)) session_forget(i);
   if (context.used) wipe(&context, sizeof context);
 }
@@ -138,11 +146,28 @@ uint32_t hash_ticket(const uint8_t digest[32], uint8_t out[32]) {
   return ticket(kTicketHashcheck, 0, 0, digest, out);
 }
 
+uint32_t put_hashed(cursor_t *c, const uint8_t digest[32], uint32_t hierarchy, uint32_t first) {
+  uint8_t proof[32];
+  // The card's own structures start like this. No ticket, so that nobody can have a
+  // forged one signed.
+  if (first == 0xff544347) hierarchy = RH_NULL;
+  if (hierarchy == RH_OWNER) {
+    uint32_t result = hash_ticket(digest, proof);
+    if (result) return result;
+  }
+  put(c, 2, 32);
+  put_bytes(c, digest, 32);
+  put(c, 2, kTicketHashcheck);
+  put(c, 4, hierarchy);
+  put(c, 2, hierarchy == RH_OWNER ? 32 : 0);
+  if (hierarchy == RH_OWNER) put_bytes(c, proof, 32);
+  return kOk;
+}
+
 // Compute the key of a valid template into a free slot
 static uint32_t make(const uint8_t *template, uint32_t length, uint32_t scheme, const uint8_t password[32],
                      uint32_t *made) {
-  uint32_t seed[10], i = 0;
-  while (i < SLOTS && slot[i].used) i++;
+  uint32_t seed[10], i = first_free();
   if (i == SLOTS) return kObjectMemory;
   uint32_t result = derive_seed(template, length, seed);
   if (result) return result;
@@ -242,7 +267,7 @@ static uint32_t sign(cursor_t *c, uint32_t *end) {
   uint32_t i, length;
   uint32_t handle = get(c, 4);
   if (c->missing) return kInsufficient | HANDLE1;
-  if (!find(handle, &i)) return kNotLoaded;
+  if (!find(handle, &i)) return sequence_used(i) ? kKey | HANDLE1 : kNotLoaded;
   uint32_t result = auth_get(c, &auth);
   if (!result) result = auth_check(&auth, c, kSign, slot[i].name, 34, slot[i].password);
   wipe(auth.secret, sizeof auth.secret);
@@ -291,7 +316,7 @@ static uint32_t read_public(cursor_t *c, uint32_t *end) {
   uint8_t text[4 + 34], digest[32];
   uint32_t i, handle = get(c, 4);
   if (c->missing) return kInsufficient | HANDLE1;
-  if (!find(handle, &i)) return kNotLoaded;
+  if (!find(handle, &i)) return sequence_used(i) ? kSequence : kNotLoaded;
   if (c->at != c->end) return kSize;
   c->at = 10;
   put_sized_public(c, i);
@@ -315,6 +340,8 @@ static uint32_t flush(cursor_t *c) {
   if (c->at != c->end) return kSize;
   if (find(handle, &i)) {
     forget(i);
+  } else if (sequence_used(i)) {
+    sequence_forget(i);
   } else if (session_used(handle - FIRST_SESSION)) {
     session_forget(handle - FIRST_SESSION);
   } else {
@@ -338,7 +365,7 @@ static uint32_t context_save(cursor_t *c, uint32_t *end) {
   uint8_t password[32], tag[32];
   uint32_t i, handle = get(c, 4);
   if (c->missing) return kInsufficient | HANDLE1;
-  if (!find(handle, &i)) return kNotLoaded;
+  if (!find(handle, &i)) return sequence_used(i) ? kType | HANDLE1 : kNotLoaded;  // keys only
   if (c->at != c->end) return kSize;
   if (!context.used) {
     random_words(context.seal);
@@ -393,9 +420,16 @@ static uint32_t context_load(cursor_t *c, uint32_t *end) {
   return kOk;
 }
 
+static uint32_t more(uint32_t code, cursor_t *c, uint32_t *end) {
+  uint32_t i, handle = get(c, 4);
+  if (c->missing) return kInsufficient | HANDLE1;
+  if (find(handle, &i)) return kMode | HANDLE1;
+  return sequence_used(i) ? sequence_more(code, c, i, end) : kNotLoaded;
+}
+
 uint32_t keys_command(uint32_t code, int sessions, uint8_t *b, uint32_t size, uint32_t *end) {
   cursor_t c = {b, 10, size, 0};
-  int secured = code == kCreatePrimary || code == kSign;
+  int secured = code == kCreatePrimary || code == kSign || code == kSequenceUpdate || code == kSequenceComplete;
   if (secured && !sessions) return kAuthMissing;
   if (!secured && sessions) return kAuthContext;
   switch (code) {
@@ -404,6 +438,8 @@ uint32_t keys_command(uint32_t code, int sessions, uint8_t *b, uint32_t size, ui
     case kContextSave: return context_save(&c, end);
     case kContextLoad: return context_load(&c, end);
     case kReadPublic: return read_public(&c, end);
+    case kHashSequenceStart: return sequence_start(&c, first_free(), end);
+    case kSequenceUpdate: case kSequenceComplete: return more(code, &c, end);
     default: return flush(&c);
   }
 }
