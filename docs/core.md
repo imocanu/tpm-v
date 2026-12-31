@@ -14,10 +14,11 @@ small top level of our own. OpenTitan itself is not copied here:
 | entropy_src, CSRNG, EDN | Random numbers, from our own [noise source](noise.md) |
 | UART, GPIO, timer | Console, status, time |
 | Mailbox | The host's only way in, over [PCIe](pcie.md) on the K7-480T |
+| Key storage | One [secret in flash](storage.md), locked with a passphrase; K7-480T only |
 | Memory | 32 KB boot ROM, 128 KB RAM |
 
 Not in the shared core: KMAC, key manager, SPI TPM interface, debug
-module, OTP, flash controller, life cycle controller and alert handler. The
+module, OTP, OpenTitan's flash controller, life cycle controller and alert handler. The
 addresses are the Earl Grey ones, so OpenTitan register headers and drivers fit.
 
 ## Security limits
@@ -27,7 +28,8 @@ This is a prototype. Do not put real secrets in it.
 - The [noise source](noise.md) has been measured on one K7-480T card only, and
   is not certified. It has not been measured on a NiteFury II.
 - OTBN's memory scrambling key is a constant.
-- There is nowhere to store a key permanently.
+- [Stored keys](storage.md) are only as safe as the passphrase, and an older copy
+  of the flash can be put back unnoticed.
 - Alerts only light an LED and set a GPIO bit; nothing is erased.
 - Ibex runs without its second, checking CPU (`SecureIbex = 0`).
 - The bitstream encryption of these FPGAs is broken (Starbleed), so a bitstream

@@ -31,6 +31,7 @@ filesets:
       - rtl/tpmv_rings.sv
       - rtl/tpmv_noise.sv
       - rtl/tpmv_mailbox.sv
+      - rtl/tpmv_flash_bpi.sv
       - rtl/tpmv_core.sv
     file_type: systemVerilogSource
 

@@ -1,7 +1,9 @@
 // Commands from the host, in TPM 2.0 format, through the mailbox.
 //
-// Only Startup, SelfTest, GetRandom and Hash (SHA-256) exist so far.
+// Only Startup, SelfTest, GetRandom and Hash (SHA-256) exist so far, and this
+// project's own commands for the key storage (docs/storage.md).
 #include "host.h"
+#include "storage.h"
 
 #define MAILBOX 0x42000000u
 #define STATUS (*(volatile uint32_t *)(MAILBOX + 0x00))
@@ -16,7 +18,11 @@ enum {
   kSuccess = 0, kBadTag = 0x01e, kInitialize = 0x100, kCommandSize = 0x142,
   kCommandCode = 0x143, kInsufficient = 0x09a, kSize = 0x095, kValue = 0x084, kHashAlg = 0x083,
   kSha256 = 0x000b, kTicketHashcheck = 0x8024,
+  // Not in the TPM standard, which leaves these numbers to the vendor
+  kStorageStatus = 0x20000001, kStorageSetup, kStorageUnlock, kStorageChange, kStorageLock,
+  kStorageErase, kStorageMac,
 };
+#define ERASE_WORD 0x45524153u  // "ERAS": an erase must be meant
 #define PARAMETER(n) (0x40u | (n) << 8)
 #define RH_NULL 0x40000007u
 
@@ -36,6 +42,68 @@ static uint32_t get(uint32_t at, uint32_t n) {
 static uint32_t put(uint32_t at, uint32_t n, uint32_t v) {
   for (uint32_t i = 0; i < n; i++) buf.byte[at + i] = (uint8_t)(v >> 8 * (n - 1 - i));
   return at + n;
+}
+
+// Take a passphrase (2 bytes length, then the text) as parameter `n`
+static uint32_t passphrase(uint32_t *at, uint32_t size, uint32_t n, uint8_t out[64]) {
+  if (size < *at + 2) return kInsufficient | PARAMETER(n);
+  uint32_t length = get(*at, 2);
+  if (length < PASSPHRASE_MIN || length > PASSPHRASE_MAX) return kSize | PARAMETER(n);
+  if (size < *at + 2 + length) return kInsufficient | PARAMETER(n);
+  for (uint32_t i = 0; i < 64; i++) out[i] = i < length ? buf.byte[*at + 2 + i] : 0;
+  *at += 2 + length;
+  return kSuccess;
+}
+
+static uint32_t storage_command(uint32_t code, uint32_t size, uint32_t *end) {
+  uint8_t first[64], second[64];
+  uint32_t at = 10, result = kSuccess;
+  switch (code) {
+    case kStorageSetup:
+    case kStorageUnlock:
+    case kStorageChange:
+      result = passphrase(&at, size, 1, first);
+      if (!result && code == kStorageChange) result = passphrase(&at, size, 2, second);
+      if (!result && size > at) result = kSize;
+      if (!result) {
+        result = code == kStorageSetup    ? storage_setup(first)
+                 : code == kStorageUnlock ? storage_unlock(first)
+                                          : storage_change(first, second);
+      }
+      wipe(first, sizeof first);
+      wipe(second, sizeof second);
+      return result;
+    case kStorageErase:
+      if (size < 14) return kInsufficient | PARAMETER(1);
+      if (size > 14) return kSize;
+      if (get(10, 4) != ERASE_WORD) return kValue | PARAMETER(1);
+      return storage_erase();
+    case kStorageMac: {
+      if (size < 12) return kInsufficient | PARAMETER(1);
+      uint32_t length = get(10, 2), digest[8];
+      if (length > MAX_DATA) return kSize | PARAMETER(1);
+      if (size < 12 + length) return kInsufficient | PARAMETER(1);
+      if (size > 12 + length) return kSize;
+      result = storage_mac(&buf.byte[12], length, digest);
+      if (result) return result;
+      at = put(10, 2, 32);
+      for (uint32_t i = 0; i < 8; i++) at = put(at, 4, digest[i]);
+      *end = at;
+      return kSuccess;
+    }
+    default:  // kStorageLock, kStorageStatus
+      if (size > 10) return kSize;
+      if (code == kStorageLock) {
+        storage_lock();
+        return kSuccess;
+      }
+      at = put(at, 1, storage.state);
+      at = put(at, 1, storage.copies);
+      at = put(at, 4, storage.sequence);
+      at = put(at, 4, storage.chip);
+      *end = put(at, 2, storage.status);
+      return kSuccess;
+  }
 }
 
 // Run the command of `size` bytes. Returns the result code and the end of the
@@ -89,11 +157,17 @@ static uint32_t run(uint32_t size, uint32_t *end) {
       *end = put(at, 2, 0);
       return kSuccess;
     }
-    default: return kCommandCode;
+    default:
+      if (code >= kStorageStatus && code <= kStorageMac) return storage_command(code, size, end);
+      return kCommandCode;
   }
 }
 
 void host_poll(void) {
+  // Bit 2 is low while the host is in reset. Bit 1 keeps that until the next
+  // command starts, and is also the host's own cancel. Lock again on either: after
+  // a restart someone else may be at the computer.
+  if ((STATUS & 6) != 4) storage_lock();
   if (!(STATUS & 1)) return;
   for (uint32_t i = 0; i < 3; i++) buf.word[i] = BUFFER[i];
   uint32_t tag = get(0, 2), size = get(2, 4), end = 10, used = 3, result;
@@ -109,9 +183,10 @@ void host_poll(void) {
   put(0, 2, result == kBadTag ? 0x00c4 : kNoSessions);
   put(2, 4, end);
   put(6, 4, result);
-  for (uint32_t i = 0; i < (end + 3) / 4; i++) BUFFER[i] = buf.word[i];
-  if (used < (end + 3) / 4) used = (end + 3) / 4;
-  for (uint32_t i = 0; i < used; i++) ((volatile uint32_t *)buf.word)[i] = 0;
+  // What is left of the command, perhaps a passphrase, goes from both buffers
+  uint32_t answer = (end + 3) / 4;
+  for (uint32_t i = 0; i < answer || i < used; i++) BUFFER[i] = i < answer ? buf.word[i] : 0;
+  wipe(buf.word, 4 * (used > answer ? used : answer));
   CONTROL = 1;
 }
 

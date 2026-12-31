@@ -6,7 +6,8 @@
 #   --host        play a PCIe host that sends commands to the firmware
 #   --checks      turn on OpenTitan's built-in assertions; OTBN then uses its
 #                 flip-flop registers, because its assertions need them
-#   NAME=VALUE    core parameters, such as AesMasked=0
+#   NAME=VALUE    core parameters, such as AesMasked=0; with --host, Storage=1 tests
+#                 the key storage, and Storage=2 what happens when it is interrupted
 #
 # Needs scripts/prepare.sh first, and the Vivado programs on the PATH.
 set -euo pipefail
@@ -35,7 +36,7 @@ export CPATH=/usr/include/$arch${CPATH:+:$CPATH}
 
 mkdir -p "$out"
 cd "$out"
-cp "$work/sw/selftest.vmem" .
+cp "$work/sw/selftest_sim.vmem" selftest.vmem
 
 # File list and include folders from the FuseSoC result
 proj=$work/core/out/synth-vivado
@@ -57,7 +58,7 @@ generics=()
 for g in "$@"; do generics+=(-generic_top "$g"); done
 
 xvlog -sv -d FPGA_XILINX=1 -d PRIM_DEFAULT_IMPL=prim_pkg::ImplXilinx "${defines[@]}" \
-  -f sources.f "$root/rtl/tpmv_pcie_tlp.sv" "$root/rtl/tpmv_host_cdc.sv" "$root/sim/$bench.sv" "$vivado_data/verilog/src/glbl.v" > compile.log ||
+  -f sources.f "$root/rtl/tpmv_pcie_tlp.sv" "$root/rtl/tpmv_host_cdc.sv" "$root/sim/flash_model.sv" "$root/sim/$bench.sv" "$vivado_data/verilog/src/glbl.v" > compile.log ||
   { grep -E "^ERROR" compile.log | head -20; exit 1; }
 # -O0: with its optimiser on, xelab 2026.1 gets aes_mix_single_column wrong
 # --relax: Ibex drives its unused cache alerts with the same constant once per way
@@ -74,3 +75,5 @@ if [ -n "$failed" ]; then
   exit 1
 fi
 grep -q "^RESULT PASS" run.log
+# What the firmware stored, checked again with Python's own cryptography
+if grep -q "^RECORD" run.log; then python3 "$root/sim/check_record.py" run.log; fi

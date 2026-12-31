@@ -30,6 +30,16 @@ module tpmv_core
   output logic        host_done_o,
   output logic [31:0] host_rdata_o,
 
+  // Storage for keys: a controller that keeps to its own part of a flash, such as
+  // tpmv_flash_bpi. Tie the inputs to 0 without one.
+  input  logic        flash_present_i,
+  output logic        flash_start_o,
+  output logic [2:0]  flash_op_o,
+  output logic [17:0] flash_addr_o,
+  output logic [15:0] flash_wdata_o,
+  input  logic        flash_busy_i,
+  input  logic [15:0] flash_rdata_i,
+
   output logic        alert_o // a block has reported an attack or a fault
 );
 
@@ -342,7 +352,7 @@ module tpmv_core
   alert_tx_t [1:0] aes_alert, otbn_alert, csrng_alert, es_alert, edn_alert;
   alert_tx_t [13:0] alerts;
   logic            alert_d, alert_q;
-  logic            mbox_intg_err;
+  logic            mbox_intg_err, flash_intg_err;
 
   assign alerts = {uart_alert, gpio_alert, timer_alert, hmac_alert,
                    aes_alert, otbn_alert, csrng_alert, es_alert, edn_alert};
@@ -351,7 +361,8 @@ module tpmv_core
     // Without SecureIbex nothing can raise the internal alert, and Ibex leaves
     // part of it undriven.
     alert_d = cpu_alert_minor | (SecureIbex & cpu_alert_int) | cpu_alert_bus | instr_intg_err |
-              data_intg_err | rom_intg_err | ram_intg_err | ram_alert | mbox_intg_err;
+              data_intg_err | rom_intg_err | ram_intg_err | ram_alert | mbox_intg_err |
+              flash_intg_err;
     for (int i = 0; i < $bits(alerts) / $bits(alert_tx_t); i++) begin
       alert_d |= alerts[i].alert_p;
     end
@@ -450,6 +461,73 @@ module tpmv_core
     .fw_rvalid_o (mbox_rvalid),
     .fw_rdata_o  (mbox_rdata)
   );
+
+  // ---------------------------------------------------------------- key storage
+  //
+  // 0x0 write: start operation [2:0]; programming and erasing also need 5450h in
+  //     the upper half, so that a stray write does nothing
+  //     read: {present, busy}
+  // 0x4 address   0x8 write: data, read: result
+
+  logic        flash_req, flash_we, flash_rvalid_q;
+  logic [1:0]  flash_reg;
+  logic [31:0] flash_wdata, flash_rdata_q;
+
+  tlul_adapter_sram #(
+    .SramAw            (2),
+    .ByteAccess        (1'b0),
+    .CmdIntgCheck      (1'b1),
+    .EnableRspIntgGen  (1'b1),
+    .EnableDataIntgGen (1'b1)
+  ) u_flash_adapter (
+    .clk_i, .rst_ni,
+    .tl_i            (peri_h2d[PeriFlash]),
+    .tl_o            (peri_d2h[PeriFlash]),
+    .en_ifetch_i     (MuBi4False), // never run code from here
+    .req_o           (flash_req),
+    .req_type_o      (),
+    .gnt_i           (1'b1),
+    .we_o            (flash_we),
+    .addr_o          (flash_reg),
+    .wdata_o         (flash_wdata),
+    .wmask_o         (),
+    .intg_error_o    (flash_intg_err),
+    .rdata_i         (flash_rdata_q),
+    .rvalid_i        (flash_rvalid_q),
+    .rerror_i        (2'b00),
+    .compound_txn_in_progress_o (),
+    .readback_en_i   (MuBi4False),
+    .readback_error_o(),
+    .wr_collision_i  (1'b0),
+    .write_pending_i (1'b0)
+  );
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      flash_start_o  <= 1'b0;
+      flash_op_o     <= '0;
+      flash_addr_o   <= '0;
+      flash_wdata_o  <= '0;
+      flash_rvalid_q <= 1'b0;
+      flash_rdata_q  <= '0;
+    end else begin
+      flash_start_o  <= 1'b0;
+      flash_rvalid_q <= flash_req && !flash_we;
+      flash_rdata_q  <= flash_reg == 2'd0 ? {30'h0, flash_present_i, flash_busy_i || flash_start_o} :
+                        flash_reg == 2'd2 ? {16'h0, flash_rdata_i} : 32'h0;
+      if (flash_req && flash_we && flash_present_i && !flash_busy_i && !flash_start_o) begin
+        unique case (flash_reg)
+          2'd0: if (!(flash_wdata[2:0] inside {3'd2, 3'd3}) || flash_wdata[31:16] == 16'h5450) begin
+            flash_op_o    <= flash_wdata[2:0];
+            flash_start_o <= 1'b1;
+          end
+          2'd1:    flash_addr_o  <= flash_wdata[17:0];
+          2'd2:    flash_wdata_o <= flash_wdata[15:0];
+          default: ;
+        endcase
+      end
+    end
+  end
 
   // ---------------------------------------------------------------- random numbers
 

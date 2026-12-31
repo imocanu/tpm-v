@@ -4,7 +4,8 @@
 module tb_host #(
   parameter bit AesMasked  = 1'b1,
   parameter bit SecureIbex = 1'b0,
-  parameter bit OtbnFpgaRf = 1'b1
+  parameter bit OtbnFpgaRf = 1'b1,
+  parameter int Storage    = 0  // test the key storage instead: 1 commands, 2 interruptions
 );
 
   logic clk = 1'b0, rst_n = 1'b0, pclk = 1'b0, prst = 1'b1;
@@ -19,6 +20,13 @@ module tb_host #(
   logic [11:2] h_addr, c_addr;
   logic [3:0]  h_be, c_be;
   logic [31:0] h_wdata, h_rdata, c_wdata, c_rdata, gpio;
+
+  logic        f_start, f_busy, f_dq_oe, f_we_n, f_oe_n, f_ce_n, f_adv_n;
+  logic [2:0]  f_op;
+  logic [17:0] f_addr;
+  logic [15:0] f_wdata, f_rdata, f_dq_out;
+  logic [24:0] f_a;
+  wire  [15:0] f_dq;
 
   localparam logic [15:0] CardId = 16'h0500, HostId = 16'h0012;
 
@@ -44,14 +52,29 @@ module tb_host #(
     .clk_i (clk), .rst_ni (rst_n), .uart_rx_i (1'b1), .uart_tx_o (), .gpio_i ('0), .gpio_o (gpio),
     .host_link_i (link), .host_req_i (c_req), .host_we_i (c_we), .host_addr_i (c_addr),
     .host_be_i (c_be), .host_wdata_i (c_wdata), .host_done_o (c_done), .host_rdata_o (c_rdata),
+    .flash_present_i (1'b1), .flash_start_o (f_start), .flash_op_o (f_op), .flash_addr_o (f_addr),
+    .flash_wdata_o (f_wdata), .flash_busy_i (f_busy), .flash_rdata_i (f_rdata),
     .alert_o (alert)
   );
+
+  tpmv_flash_bpi u_flash (
+    .clk_i (clk), .rst_ni (rst_n), .start_i (f_start), .op_i (f_op), .addr_i (f_addr),
+    .wdata_i (f_wdata), .busy_o (f_busy), .rdata_o (f_rdata),
+    .flash_addr_o (f_a), .flash_dq_o (f_dq_out), .flash_dq_oe_o (f_dq_oe), .flash_dq_i (f_dq),
+    .flash_we_no (f_we_n), .flash_oe_no (f_oe_n), .flash_ce_no (f_ce_n), .flash_adv_no (f_adv_n)
+  );
+  assign f_dq = f_dq_oe ? f_dq_out : 'z;
+  flash_model u_chip (.a (f_a), .dq (f_dq), .we_n (f_we_n), .oe_n (f_oe_n), .ce_n (f_ce_n), .adv_n (f_adv_n));
 
   int errors = 0;
   task automatic check(bit ok, string what);
     if (!ok) begin
       errors++;
       $display("[%0t] WRONG: %s", $time, what);
+      if (Storage != 0) begin // each step needs the one before
+        $display("RESULT FAIL");
+        #1us $finish;
+      end
     end
   endtask
 
@@ -223,6 +246,137 @@ module tb_host #(
 
   localparam string Refused = "80010000000a"; // answer header without parameters
 
+  // ---------------------------------------------------------------- key storage
+
+  task automatic raw(string c, output bytes_t r);
+    write(CtrlReq, {32'h1});
+    load(hex(c));
+    write(Start, {32'h1});
+    finish_command(r);
+  endtask
+
+  task automatic status(logic [7:0] state, logic [7:0] copies, logic [31:0] seq, string what);
+    bytes_t r;
+    bit ok;
+    logic [79:0] want;
+    logic [7:0] b;
+    want = {state, copies, seq, 32'h0089_887E};
+    raw("80010000000a20000001", r);
+    ok = r.size() == 22;
+    for (int i = 0; i < 10; i++) begin
+      b = want[8 * (9 - i) +: 8]; // xsim compares a queue element with a slice wrongly
+      if (ok && r[10 + i] != b) ok = 0;
+    end
+    if (!ok) foreach (r[i]) $display("answer byte %0d: %h", i, r[i]);
+    check(ok, {"status, ", what});
+    $display("[%0t] %s", $time, what);
+  endtask
+
+  // Restart the core; the flash keeps its contents, and its power
+  task automatic restart();
+    rst_n = 1'b0;
+    prst  = 1'b1;
+    repeat (20) @(posedge clk);
+    @(negedge clk) rst_n = 1'b1;
+    repeat (50) @(posedge pclk);
+    @(negedge pclk) prst = 1'b0;
+    repeat (50) @(posedge pclk);
+    wait (gpio[0] || gpio[1]);
+    write(LocCtrl, {32'h1});
+    command("80010000000c000001440000", {Refused, "00000000"}, "Startup");
+  endtask
+
+  // Restart in the middle of an erase, and between a program command and its data
+  task automatic interrupt_test(string p, bytes_t m1);
+    bytes_t m2;
+    int erases;
+    for (int n = 0; n < 2; n++) begin
+      write(CtrlReq, {32'h1});
+      load(hex({"80010000002a20000004", p, p}));
+      write(Start, {32'h1});
+      erases = u_chip.erases;
+      wait (u_chip.erases > erases);
+      if (n == 0) #20us;
+      else wait (u_chip.setup == 8'h41);
+      restart();
+      if (n == 0) status(2, 1, 1, "one copy left after a cut erase");
+      else        status(2, 1, 1, "one copy left after a cut write");
+      command({"80010000001a20000003", p}, {Refused, "00000000"}, "unlock");
+      status(3, 2, 1, "other copy repaired");
+      raw("80010000000f200000070003616263", m2);
+      check(m1 == m2, "same MAC after the repair");
+    end
+    check(u_chip.errors == 0, "flash rules broken");
+    check(!alert, "alert raised");
+  endtask
+
+  task automatic storage_test();
+    bytes_t m1, m2;
+    logic [31:0] w [$];
+    // Length, then the text
+    string pa = "000e636f727265637420686f72736531";     // "correct horse1"
+    string pb = "0008626174746572792e";                 // "battery."
+    wait (gpio[0] || gpio[1]);
+    check(!gpio[1], "self test failed");
+    write(LocCtrl, {32'h1});
+    command("80010000000a20000001", {Refused, "00000100"}, "storage before Startup refused");
+    command("80010000000c000001440000", {Refused, "00000000"}, "Startup");
+    status(1, 0, 0, "empty");
+    check(u_chip.erases == 0 && u_chip.programs == 0, "flash changed before setup");
+    command("80010000000f200000070003616263", {Refused, "0000014a"}, "MAC without a secret refused");
+    command("80010000000f200000020003616263", {Refused, "000001d5"}, "short passphrase refused");
+    command({"80010000001820000002", "000e636f727265637420686f7273"}, {Refused, "000001da"}, "cut passphrase refused");
+    command({"80010000001a20000002", pa}, {Refused, "00000000"}, "setup");
+    // The command must be gone from the buffer, passphrase and all
+    begin
+      read(12'h08C, 4, w);
+      foreach (w[i]) check(w[i] == 0, "passphrase left in the buffer");
+    end
+    status(3, 2, 1, "unlocked");
+    check(u_chip.erases == 2 && u_chip.programs == 136, "setup writes both copies once");
+    check(!u_chip.unlocked[0] && !u_chip.unlocked[1], "flash blocks left unlocked");
+    command({"80010000001a20000002", pa}, {Refused, "0000014c"}, "second setup refused");
+    raw("80010000000f200000070003616263", m1);
+    check(m1.size() == 44 && m1[9] == 0, "MAC");
+    begin // for the check outside the simulator (sim/check_record.py)
+      string s = "";
+      for (int i = 0; i < 68; i++) s = {s, $sformatf("%h", u_chip.peek(25'h1800000 + 25'(i / 8 * 16 + i % 8)))};
+      $display("RECORD %s", s);
+      s = "";
+      for (int i = 12; i < 44; i++) s = {s, $sformatf("%h", m1[i])};
+      $display("MAC %s", s);
+    end
+
+    if (Storage == 2) begin
+      interrupt_test(pa, m1);
+      return;
+    end
+
+    restart();
+    status(2, 2, 1, "locked after a restart");
+    command("80010000000f200000070003616263", {Refused, "00000148"}, "MAC while locked refused");
+    command({"80010000001420000003", pb}, {Refused, "0000008e"}, "wrong passphrase refused");
+    command({"80010000001a20000003", pa}, {Refused, "00000000"}, "unlock");
+    raw("80010000000f200000070003616263", m2);
+    check(m1 == m2, "same MAC after a restart");
+    command("80010000000a20000005", {Refused, "00000000"}, "lock");
+    status(2, 2, 1, "locked by command");
+    command({"80010000001a20000003", pa}, {Refused, "00000000"}, "unlock");
+    host_reset();
+    write(LocCtrl, {32'h1});
+    status(2, 2, 1, "locked by a host reset");
+    command({"80010000002420000004", pb, pa}, {Refused, "0000008e"}, "change with wrong passphrase refused");
+    command({"80010000002420000004", pa, pb}, {Refused, "00000000"}, "change");
+    status(2, 2, 2, "still locked after a change");
+    command({"80010000001a20000003", pa}, {Refused, "0000008e"}, "old passphrase refused");
+
+    command("80010000000e2000000600000000", {Refused, "000001c4"}, "erase without its word refused");
+    command("80010000000e2000000645524153", {Refused, "00000000"}, "erase");
+    status(1, 0, 0, "empty again");
+    check(u_chip.errors == 0, "flash rules broken");
+    check(!alert, "alert raised");
+  endtask
+
   initial begin
     logic [31:0] w [$];
     bytes_t r;
@@ -232,6 +386,13 @@ module tb_host #(
     repeat (20) @(posedge pclk);
     @(negedge pclk) prst = 1'b0;
     repeat (50) @(posedge pclk);
+
+    if (Storage != 0) begin
+      storage_test();
+      if (errors == 0) $display("RESULT PASS");
+      else             $display("RESULT FAIL: %0d wrong", errors);
+      $finish;
+    end
 
     // Registers, while the self test still runs
     expect_reg(12'h030, 32'h0002_5811, "interface ID");
@@ -391,6 +552,7 @@ module tb_host #(
     expect_reg(CtrlSts, 32'h2, "idle again");
     expect_reg(Buf, 32'hFFFF_FFFF, "buffer closed when idle");
     check(!alert, "alert raised");
+    check(u_chip.errors == 0 && u_chip.erases == 0 && u_chip.programs == 0, "flash disturbed");
     if (errors == 0) $display("RESULT PASS");
     else             $display("RESULT FAIL: %0d wrong", errors);
     $finish;
