@@ -93,4 +93,12 @@ Built for the K7-480T on 2026-12-31 with Vivado 2026.1: 96,845 LUTs (32%), 63.5 
 RAMs (7%), timing met with 0.9 ns to spare. The firmware takes 17.5 of the 32 KB of boot
 ROM. In simulation at 24 MHz, making a key takes 26 ms and a signature 27 ms.
 
-Not tested on a card yet.
+On a K7-480T card, the same day:
+
+- The self test passes, with its example signature (38.5 C, core at 0.95 V).
+- `host/tpmv_host.py` passes with the storage unlocked: the same key when made twice,
+  and 20 signatures accepted by OpenSSL.
+- A file signed with `sign` is accepted by OpenSSL with the key from `pubkey`.
+
+Not tried on the card: whether the key is the same after a power-off. The secret it is
+made from [is](storage.md#results).

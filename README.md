@@ -34,7 +34,7 @@ Early development. The next steps are in [PLANNING.md](PLANNING.md).
 | [PCIe link](docs/pcie.md) to the host | Works on the K7-480T; NiteFury II later |
 | [Noise source](docs/noise.md) for random numbers | Measured on one K7-480T; not certified |
 | [Key storage](docs/storage.md) in flash, locked with a passphrase | Works on one K7-480T; the secret survives a power-off |
-| [Signing keys](docs/keys.md): ECDSA P-256, made from the stored secret | K7-480T only; simulated, not yet used on a card |
+| [Signing keys](docs/keys.md): ECDSA P-256, made from the stored secret | Works on one K7-480T; OpenSSL accepts the signatures |
 | Boot ROM and firmware | Self test and command loop only; no secure boot |
 | TPM 2.0 commands | Startup, SelfTest, GetRandom, Hash (SHA-256), CreatePrimary, ReadPublic, Sign, FlushContext |
 

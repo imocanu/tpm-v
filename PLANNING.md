@@ -7,7 +7,7 @@ The K7-480T comes first; the NiteFury II follows with the same core.
 
 ## 1. Finish what exists
 
-- [ ] Test the [signing keys](docs/keys.md) on a card.
+- [ ] Check on a card that the [signing key](docs/keys.md) is the same after a power-off.
 - [ ] Try `erase` on a card. It destroys the stored secret, so do it before the secret
       is used for anything.
 - [ ] Losing power during a flash write: only simulated so far. Decide whether to try it
