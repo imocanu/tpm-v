@@ -45,7 +45,7 @@ The [TPM 2.0 commands](commands.md), and this project's own for the
 [key storage](storage.md#commands).
 
 Linux's TPM driver does not know this device; `host/tpmv_host.py` talks to it
-from user space.
+from user space, and a [bridge](commands.md#tpm2-tools) lets `tpm2-tools` do so.
 
 ## Try it on the card
 
