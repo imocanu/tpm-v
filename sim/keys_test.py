@@ -106,6 +106,11 @@ def public(handle):
     return card.command(0x173, struct.pack(">I", handle))
 
 
+def entries_of(first):  # handles in use
+    out = card.command(0x17A, struct.pack(">III", 1, first, 99))[1]
+    return [h for h, in struct.iter_unpack(">I", out[9:])]
+
+
 digest = hashlib.sha256(b"abc").digest()
 
 # ---- without the secret there are no keys
@@ -315,6 +320,132 @@ for lock in (lambda: card.storage(host.STORAGE_LOCK), lambda: card.line("reset")
     refused(card.command(0x161, body[:-32] + check.prf(bytes(64), body[:-32])), P1 | 0x1F, "forged context")
     assert create()[0] == 0
 
+# ---- hash sequences
+def start_hash(auth=b"", algorithm=0xB, tail=b""):
+    return card.command(0x186, sized(auth) + struct.pack(">H", algorithm) + tail)
+
+
+def update(handle, data, auth=b"", tail=b"", session=None):
+    return card.command(0x15C, struct.pack(">I", handle) + (session or password(auth)) + sized(data) + tail, tag=SESSION)
+
+
+def complete(handle, data=b"", hierarchy=OWNER, auth=b"", tail=b""):
+    return card.command(0x13E, struct.pack(">I", handle) + password(auth) + sized(data) +
+                        struct.pack(">I", hierarchy) + tail, tag=SESSION)
+
+
+def begin(auth=b""):
+    rc, out = start_hash(auth)
+    assert rc == 0
+    return struct.unpack(">I", out)[0]
+
+
+EMPTY = struct.pack(">I", 0) + bytes.fromhex("0000010000")  # answer without parameters
+
+
+def hashed_answer(out, data, with_ticket=True):
+    p = check.parameters(out)
+    d = hashlib.sha256(data).digest()
+    assert p.sized() == d, f"digest of {len(data)} bytes"
+    rest = p.take(len(p.data) - p.at)
+    assert rest == (b"\x80\x24" + check.OWNER + sized(check.prf(proof, b"\x80\x24" + d)) if with_ticket else NULL_TICKET)
+    return d, rest
+
+
+# (a key is loaded in the first place)
+for n in range(400):
+    data = random.randbytes(random.choice((0, 1, 3, 4, 63, 64, 65, 127, 128, 192, random.randrange(5000))))
+    at, h = 0, begin()
+    assert h == 0x80000001
+    while at < len(data) and random.random() < 0.95:
+        size = random.choice((0, 1, 63, 64, 65, 128, 1024, random.randrange(1025)))
+        assert update(h, data[at:at + size]) == (0, EMPTY)
+        at += size
+        if random.random() < 0.2:
+            assert hashed(b"abc")[1][:34] == sized(digest), "another hash in between"
+    rest = data[at:at + 1024]
+    hierarchy = random.choice((OWNER, 0x40000007))
+    rc, out = complete(h, rest, hierarchy)
+    assert rc == 0
+    d, given = hashed_answer(out, data[:at + 1024], hierarchy == OWNER)
+    refused(update(h, b"x"), 0x910, "finished sequence")
+    if n < 20 and hierarchy == OWNER:
+        assert sign(0x80000000, d, ticket=given)[0] == 0
+        refused(sign(0x80000000, digest, ticket=given), P3 | 0x20, "ticket of another digest")
+# Two at once, and the marker of the card's own structures cut into pieces
+a, b = begin(), begin()
+refused(start_hash(), 0x902, "no room for a sequence")
+refused(create(), 0x902, "no room for a key")
+one, two = random.randbytes(3000), random.randbytes(3000)
+for at in range(0, 3000, 100):
+    assert update(a, one[at:at + 100])[0] == update(b, two[at:at + 100])[0] == 0
+hashed_answer(complete(b)[1], two)
+hashed_answer(complete(a)[1], one)
+for pieces in ((b"\xffTCG",), (b"\xff", b"TCG"), (b"", b"\xffTC", b"Gabc"), (b"\xff", b"T", b"C", b"G", b""),
+               (b"\xffTCG" + bytes(1000), bytes(1000))):
+    h = begin()
+    for piece in pieces[:-1]:
+        update(h, piece)
+    hashed_answer(complete(h, pieces[-1])[1], b"".join(pieces), False)
+for data in (b"\xffTC", b"x\xffTCG", b"\xffTCH", b"TCG"):
+    h = begin()
+    update(h, data)
+    hashed_answer(complete(h)[1], data)
+# Rules
+refused(start_hash(b"p" * 33), P1 | 0x15, "long password")
+for algorithm in (4, 0xC, 0x10):
+    refused(start_hash(algorithm=algorithm), P2 | 0x03, "algorithm")
+refused(start_hash(tail=b"\0"), 0x95, "too long")
+for n in range(4):
+    assert card.command(0x186, bytes(4)[:n])[0] == (P1 if n < 2 else P2) | 0x1A
+h = begin(b"secret")
+for wrong in (b"", b"x", b"secret2"):
+    refused(update(h, b"a", wrong), 0x9A2, "wrong password")
+    refused(complete(h, b"a", auth=wrong), 0x9A2, "wrong password")
+refused(update(h, bytes(1025), b"secret"), P1 | 0x15, "too much")
+refused(update(h, b"a", b"secret", tail=b"\0"), 0x95, "too long")
+refused(complete(h, b"a", auth=b"secret", tail=b"\0"), 0x95, "too long")
+refused(complete(h, b"a", 0x4000000B, b"secret"), P2 | 0x04, "hierarchy")
+refused(public(h), 0x103, "ReadPublic of a sequence")
+refused(sign(h, digest, auth=b"secret"), 0x19C, "signature with a sequence")
+refused(card.command(0x162, struct.pack(">I", h)), 0x18A, "context of a sequence")
+refused(update(0x80000000, b"a"), 0x189, "update of a key")
+refused(complete(0x80000000, b"a"), 0x189, "end of a key")
+for other in (0x80000002, 0x80000003, 0x02000000, OWNER):
+    refused(update(other, b"a"), 0x910, "handle")
+for code, good in ((0x15C, struct.pack(">I", h) + password(b"secret") + sized(b"abc")),
+                   (0x13E, struct.pack(">I", h) + password(b"secret") + sized(b"abc") + struct.pack(">I", OWNER))):
+    refused(card.command(code, good), 0x125, "no authorization")
+    for n in range(len(good)):
+        rc, out = card.command(code, good[:n], tag=SESSION)
+        assert rc and not out, "cut command accepted"
+    for length in (4 if code == 0x15C else 8, 100, 1024):  # says there is more than there is
+        cut = good[:23] + struct.pack(">H", length) + good[25:]
+        refused(card.command(code, cut, tag=SESSION), P1 | 0x1A, "data missing")
+# With HMAC sessions. Nothing of the above changed the sequence.
+s = host.Session(card)
+text = sized(b"ab")
+rc, out = card.command(0x15C, struct.pack(">I", h) + s.area(0x15C, b"", text, b"secret") + text, tag=SESSION)
+assert rc == 0 and s.opened(0x15C, out, b"secret") == b""
+text = sized(b"c") + struct.pack(">I", OWNER)
+rc, out = card.command(0x13E, struct.pack(">I", h) + s.area(0x13E, b"", text, b"secret", 0) + text, tag=SESSION)
+assert rc == 0 and s.opened(0x13E, out, b"secret", 0) == sized(digest) + ticket
+h = begin()
+assert entries_of(0x80000000) == [0x80000000, h]
+assert flush(h) == (0, b"") and entries_of(0x80000000) == [0x80000000]
+# They go with a lock, but work without the secret
+for lock in (lambda: card.storage(host.STORAGE_LOCK), lambda: card.line("reset")):
+    h = begin()
+    update(h, b"abc")
+    lock()
+    refused(complete(h), 0x910, "sequence after a lock")
+    h = begin()
+    assert h == 0x80000000 and update(h, b"ab")[0] == 0
+    refused(complete(h, b"c"), 0x148, "ticket while locked")
+    hashed_answer(complete(h, b"c", 0x40000007)[1], b"abc", False)
+    card.storage(host.STORAGE_UNLOCK, b"another passphrase")
+assert create()[0] == 0
+
 # ---- HMAC sessions
 key_name = check.name(create()[1][10:][:88])
 flush(0x80000001)
@@ -521,6 +652,8 @@ with tempfile.TemporaryDirectory() as folder:
     names = [f"{folder}/{n}" for n in ("file", "signature", "key")]
     with open(names[0], "wb") as f:
         f.write(os.urandom(100000))
+    with open(names[0], "rb") as f:
+        assert run("hash", names[0]) == (0, hashlib.file_digest(f, "sha256").hexdigest() + "\n")
     assert run("sign", *names[:2]) == (0, f"signature written to {names[1]}\n")
     assert "exists already" in run("sign", *names[:2])[0]
     code, text = run("pubkey")

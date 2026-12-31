@@ -2,7 +2,7 @@
 """Talk to a tpm-v card over PCIe, from user space.
 
     sudo host/tpmv_host.py            find the card and test it
-    sudo host/tpmv_host.py hash FILE  SHA-256 of a file of up to 1024 bytes
+    sudo host/tpmv_host.py hash FILE  SHA-256 of a file
     sudo host/tpmv_host.py random N   N random bytes, in hex
 
 Key storage (docs/storage.md). The first three below change the card's flash:
@@ -32,6 +32,7 @@ import fcntl
 import getpass
 import hashlib
 import hmac
+import io
 import mmap
 import os
 import secrets
@@ -52,6 +53,8 @@ STARTUP, SELF_TEST, HASH, GET_RANDOM = 0x144, 0x143, 0x17D, 0x17B
 CREATE_PRIMARY, SIGN, FLUSH_CONTEXT = 0x131, 0x15D, 0x165
 START_SESSION, CONTEXT_SAVE, CONTEXT_LOAD, READ_PUBLIC = 0x176, 0x162, 0x161, 0x173
 GET_CAPABILITY = 0x17A
+HASH_START, HASH_UPDATE, HASH_COMPLETE = 0x186, 0x15C, 0x13E
+MAX_DATA = 1024  # bytes in one command
 RC_INITIALIZE, RC_COMMAND_CODE = 0x100, 0x143
 RH_OWNER, RH_NULL = 0x40000001, 0x40000007
 # Authorization with an empty password
@@ -219,6 +222,26 @@ class Card:
             raise OSError(f"Hash failed: {rc:#x}")
         return out[2:34]
 
+    def sha256_stream(self, read):
+        """SHA-256 of any length. `read` returns up to so many bytes, or none at the end."""
+        rc, handle = self.command(HASH_START, struct.pack(">HH", 0, 0x000B))
+        if rc == RC_COMMAND_CODE:
+            raise OSError("this card's design can only hash 1024 bytes")
+        if rc:
+            raise OSError(f"HashSequenceStart failed: {rc:#x}")
+        try:
+            while data := read(MAX_DATA):
+                rc, _ = self.command(HASH_UPDATE, handle + NO_PASSWORD + struct.pack(">H", len(data)) + data, tag=0x8002)
+                if rc:
+                    raise OSError(f"SequenceUpdate failed: {rc:#x}")
+            rc, out = self.command(HASH_COMPLETE, handle + NO_PASSWORD + struct.pack(">HI", 0, RH_NULL), tag=0x8002)
+            if rc:
+                raise OSError(f"SequenceComplete failed: {rc:#x}")
+        except BaseException:
+            self.command(FLUSH_CONTEXT, handle)
+            raise
+        return out[6:38]
+
 
 class Session:
     """An HMAC session: proves that we know a password without sending it"""
@@ -346,6 +369,16 @@ def test(card):
         ok &= card.sha256(data) == hashlib.sha256(data).digest()
     ms = (time.monotonic() - start) / count * 1000
     check(ok, f"{count} random messages, {ms:.2f} ms each")
+    ok = True
+    for length in (0, 1, 63, 64, 65, 128, 1024, 1025, 4096, 200000):
+        data = os.urandom(length)
+        for largest in (1024, 1000) if length > 1000 else (1024, 64, 7):  # in pieces of several sizes
+            stream = io.BytesIO(data)
+            ok &= card.sha256_stream(lambda n: stream.read(min(n, largest))) == hashlib.sha256(data).digest()
+    start, data = time.monotonic(), os.urandom(1 << 20)
+    stream = io.BytesIO(data)
+    ok &= card.sha256_stream(stream.read) == hashlib.sha256(data).digest()
+    check(ok, f"long hashes in pieces, {1 / (time.monotonic() - start):.2f} MB/s")
     check(card.command(0x17F, b"")[0] == RC_COMMAND_CODE, "unknown command refused")
     rc, out = card.command(GET_CAPABILITY, struct.pack(">III", 2, 0, 100))
     codes = [c & 0x2000FFFF for c in struct.unpack(f">{len(out[9:]) // 4}I", out[9:])]
@@ -447,9 +480,9 @@ def main():
         sys.exit("no tpm-v card on the PCIe bus")
     card = Card(cards[0])
     if len(sys.argv) == 3 and sys.argv[1] == "hash":
-        data = short_file(sys.argv[2])
-        card.start()
-        print(card.sha256(data).hex())
+        with open(sys.argv[2], "rb") as f:
+            card.start()
+            print(card.sha256_stream(f.read).hex())
     elif len(sys.argv) == 3 and sys.argv[1] == "random" and sys.argv[2].isdecimal():
         card.start()
         left = int(sys.argv[2])

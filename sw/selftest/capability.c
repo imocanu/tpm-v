@@ -18,9 +18,11 @@ static const entry_t algorithms[] = {
 // Bits 25 up: how many handles go in; 28: one comes out; 29: vendor's; 22: writes flash
 static const uint32_t commands[] = {
     0x12000131,  // CreatePrimary
+    0x0300013e,  // SequenceComplete
     0x00000143,  // SelfTest
     0x00000144,  // Startup
     0x00000145,  // Shutdown
+    0x0200015c,  // SequenceUpdate
     0x0200015d,  // Sign
     0x10000161,  // ContextLoad
     0x02000162,  // ContextSave
@@ -31,6 +33,7 @@ static const uint32_t commands[] = {
     0x0000017b,  // GetRandom
     0x0000017c,  // GetTestResult
     0x0000017d,  // Hash
+    0x10000186,  // HashSequenceStart
     0x20000001, 0x20400002, 0x20000003, 0x20400004, 0x20000005, 0x20400006, 0x20000007,  // storage
 };
 #define COMMANDS (sizeof commands / sizeof *commands)

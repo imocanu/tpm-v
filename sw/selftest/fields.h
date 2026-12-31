@@ -6,10 +6,11 @@
 // Reading and writing the big-endian fields of TPM commands, and their constants
 
 enum {
-  kAttributes = 0x082, kHash = 0x083, kValue = 0x084, kHierarchy = 0x085, kType = 0x08a,
+  kAttributes = 0x082, kHash = 0x083, kValue = 0x084, kHierarchy = 0x085, kMode = 0x089, kType = 0x08a,
   kHandle = 0x08b, kKdf = 0x08c, kNonce = 0x08f, kScheme = 0x092, kSize = 0x095,
-  kSymmetric = 0x096, kTag = 0x097, kInsufficient = 0x09a, kIntegrity = 0x09f, kTicket = 0x0a0,
-  kBadAuth = 0x0a2, kCurve = 0x0a6, kAuthMissing = 0x125, kAuthSize = 0x144, kAuthContext = 0x145,
+  kSymmetric = 0x096, kTag = 0x097, kInsufficient = 0x09a, kKey = 0x09c, kIntegrity = 0x09f, kTicket = 0x0a0,
+  kBadAuth = 0x0a2, kCurve = 0x0a6, kSequence = 0x103, kAuthMissing = 0x125,
+  kAuthSize = 0x144, kAuthContext = 0x145,
   kObjectMemory = 0x902, kSessionMemory = 0x903, kNotLoaded = 0x910, kSessionNotLoaded = 0x918,
 };
 #define PARAMETER(n) (0x40u | (n) << 8)

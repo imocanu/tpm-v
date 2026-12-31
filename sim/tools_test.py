@@ -111,6 +111,12 @@ with tempfile.TemporaryDirectory() as folder:
     assert tool("tpm2_getcap handles-transient") == "" == tool("tpm2_getcap handles-loaded-session")
     tool("tpm2_hash -Q -C o -g sha256 -o hash -t ticket message")
     assert file("hash") == digest
+    file("large", os.urandom(300001))
+    digest = subprocess.run(["openssl", "dgst", "-sha256", "-binary", "large"], capture_output=True).stdout
+    tool("tpm2_hash -Q -C o -g sha256 -o hash -t ticket large")
+    assert file("hash") == digest
+    tool("tpm2_sign -Q -c key.ctx -p secret -g sha256 -f plain -o signature large")
+    assert openssl("key.pem", "signature", "large")
     if not REAL:
         card.storage(host.STORAGE_LOCK)
         tool("tpm2_readpublic -Q -c key.ctx", "0x1DF")  # a context does not outlive a lock

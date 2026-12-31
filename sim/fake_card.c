@@ -52,6 +52,21 @@ static void to_words(const uint8_t b[32], uint32_t w[8]) {
   for (int i = 0; i < 8; i++) w[i] = (uint32_t)b[4*i] << 24 | (uint32_t)b[4*i+1] << 16 | (uint32_t)b[4*i+2] << 8 | b[4*i+3];
 }
 void sha256(const uint8_t *p, uint32_t n, uint32_t d[8]) { uint8_t b[32]; SHA256(p, n, b); to_words(b, d); }
+typedef struct { uint32_t h[8], low, high, data[16], used, size; } SHA;
+int SHA256_Init(SHA *);
+int SHA256_Update(SHA *, const void *, size_t);
+int SHA256_Final(unsigned char *, SHA *);
+void sha256_part(uint32_t s[8], uint64_t blocks, const uint8_t *p, uint32_t n, int last) {
+  SHA c; uint8_t b[32];
+  if (!last && n % 64) abort();
+  SHA256_Init(&c);
+  if (blocks) memcpy(c.h, s, 32);
+  c.low = (uint32_t)(blocks << 9);
+  c.high = (uint32_t)(blocks >> 23);
+  SHA256_Update(&c, p, n);
+  memcpy(s, c.h, 32);
+  if (last) { SHA256_Final(b, &c); to_words(b, s); }
+}
 void hmac_sha256(const uint8_t k[64], const uint8_t *p, uint32_t n, uint32_t d[8]) {
   uint8_t b[32]; unsigned l; HMAC(EVP_sha256(), k, 64, p, n, b, &l); to_words(b, d);
 }
